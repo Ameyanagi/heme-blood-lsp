@@ -200,3 +200,30 @@ test "completion skips declaration names but keeps a method receiver" {
     let list = results(reply)?.decode<heme.CompletionList>()?
     assert list.items.len() == 1 && list.items[0].label == "Line"
 }
+
+test "completion edits interpolation identifiers without touching the surrounding string" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", "namespace demo\npub const COUNT: u64 = 3\npub fn twice() {}"))?
+    let text = r##"namespace demo
+"🩸 $COx ${demo.twist()} $$CO $${demo.tw}"
+r"$CO ${demo.tw}"
+"${demo.}""##
+    let _ = server.handle(opened("use", text))?
+    for (offset, first, last, name) in [(7u64, 5u64, 8u64, "COUNT"), (18u64, 16u64, 21u64, "twice")] {
+        let output = server.handle(completion_request(1, offset))?
+        let list = results(output)?.decode<heme.CompletionList>()?
+        assert list.items.len() == 1
+        let edit = list.items[0].text_edit.clone().get()?
+        assert edit.new_text == name
+        assert edit.range.start.character == first && edit.range.end.character == last
+    }
+    let dot = server.handle(completion_request(3, 8))?
+    let items = results(dot)?.decode<heme.CompletionList>()?
+    assert items.items.len() == 2
+    for (line, col) in [(1u64, 28u64), (1u64, 40u64), (2u64, 5u64), (2u64, 15u64)] {
+        let output = server.handle(completion_request(line, col))?
+        results(output)?.as_null()?
+    }
+}

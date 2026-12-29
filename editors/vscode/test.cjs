@@ -115,6 +115,36 @@ exports.run = async function () {
   } finally {
     await vscode.commands.executeCommand('workbench.action.files.revert')
   }
+
+  const summary = await open('summary.blood')
+  const preview = await vscode.window.showTextDocument(summary, { preview: false })
+  const count = position(summary, '$GUESTS', 4)
+  const target = await run('Definition', summary.uri, count)
+  assert.equal(target.length, 1)
+  assert.equal((target[0].targetUri || target[0].uri).toString(), order.uri.toString())
+  assert.equal(order.getText(target[0].targetSelectionRange || target[0].range), 'GUESTS')
+  const inside = await run('CompletionItem', summary.uri, count)
+  const choice = inside.items.find(item => item.label === 'GUESTS' && item.detail?.includes('const GUESTS'))
+  assert.ok(choice)
+  assert.equal(summary.getText(choice.range?.replacing || choice.range), 'GUESTS')
+
+  const hole = position(summary, '${subtotal(item)}')
+  const nested = await run('Hover', summary.uri, hole.translate(0, 4))
+  assert.ok(nested.some(h => h.contents.some(c =>
+    c.value.replaceAll('&nbsp;', ' ').includes('pub fn subtotal'))))
+  const nestedRefs = await run('Reference', order.uri, call)
+  assert.equal(nestedRefs.length, 4)
+  const uses = nestedRefs.filter(ref => ref.uri.toString() === summary.uri.toString())
+  assert.equal(uses.length, 1)
+  assert.equal(summary.getText(uses[0].range), 'subtotal')
+  try {
+    assert.ok(await preview.edit(edit => edit.insert(hole, '$')))
+    const escaped = await run('Reference', order.uri, call)
+    assert.equal(escaped.length, 3, 'doubled dollars turn the expression into literal text')
+    assert.equal(vscode.languages.getDiagnostics(summary.uri).filter(d => d.source === 'heme-blood').length, 0)
+  } finally {
+    await vscode.commands.executeCommand('workbench.action.files.revert')
+  }
   assert.equal(vscode.workspace.isTrusted, false)
   console.log('Heme Blood passed packaged VS Code tests in Restricted Mode')
 }

@@ -19,7 +19,7 @@ pub fn real() {
     let g = """
         ( fn ignored() ]
         """
-    let h = "${if ok { "${fake("]")}" } else { r#")"# }}"
+    let h = "${if ok { "${inner("]")}" } else { r#")"# }}"
 }
 "####
     let d: Vec<heme.Diagnostic> = []
@@ -149,4 +149,149 @@ test "a mismatched closer links to its own opener after a multibyte literal" {
         let expected = if i == 0 { "[" } else { "(" }
         assert doc.text()[start..end] == expected
     }
+}
+
+test "string interpolation indexes only names and expressions, including nested tagged and block strings" {
+    let text = r####""before $COUNT.ignored()${twice(COUNT)} $$COUNT $${twice(0)} $$$COUNT"
+tag"${r#r"${inner("}")}"}"
+"""
+    ${if ok {
+        "${deep('}')}"
+    } else { r#"${ignored()}"# }}
+    $name_2$other ( ] }
+    """
+r"$COUNT ${ignored()}" b"$COUNT ${ignored()}" c"$$COUNT"
+// $COUNT ${ignored()}
+"####
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(text), mut d)
+    assert d.is_empty() && index.items.is_empty()
+    let names = ["COUNT", "twice", "COUNT", "COUNT", "tag", "r#r", "inner", "if", "ok", "deep", "else", "name_2", "other"]
+    let i: u64 = 0
+    for token in index.tokens {
+        if !token.word { continue }
+        assert spelling(text, token) == names[i]
+        i += 1
+    }
+    assert i == names.len()
+}
+
+test "interpolation delimiters cannot close a surrounding call or affect a later declaration" {
+    let text = r##"fn first() { render("🐈 ${x[)} ${f(} ${])}") }
+fn next() {}"##
+    let d: Vec<heme.Diagnostic> = []
+    let doc = sample(text)
+    let index = build_index(doc, mut d)
+    assert index.items.len() == 2
+    let first = index.items[0]
+    assert text[first.start..first.end].ends_with("\") }")
+    assert d.len() == 4
+    assert d[0].code == .Some("mismatch")
+    assert d[0].related_information.len() == 1
+    let at = doc.offset_at(d[0].related_information[0].location.range.start).get()?
+    assert text[at..at + 1] == "["
+    assert d[1].code == .Some("unclosed")
+    assert d[2].code == .Some("unexpected")
+    assert d[3].code == .Some("unexpected")
+}
+
+test "unfinished interpolated strings discard partial words and cascading errors" {
+    for text in [r##"fn f() { "$a ${bad(}"##, r##"fn f() { "${bad([) + "$a"##] {
+        let d: Vec<heme.Diagnostic> = []
+        let index = build_index(sample(text), mut d)
+        assert d.len() == 1 && d[0].code == .Some("literal")
+        for token in index.tokens {
+            if token.word { assert spelling(text, token) == "fn" || spelling(text, token) == "f" }
+        }
+    }
+}
+
+test "closing a function recovers after unfinished calls and subscripts" {
+    for fragment in ["foo(", "items[", "foo(items["] {
+        let source = "pub fn first() { let x = $fragment\r\n}\r\n// continue\r\npub fn second() -> u64 { 42 }"
+        let d: Vec<heme.Diagnostic> = []
+        let index = build_index(sample(source), mut d)
+        assert !d.is_empty() && d[0].code == .Some("mismatch")
+        assert d[0].related_information.len() == 1
+        assert d[0].range.start == heme.Position { line: 1, character: 0 }
+        assert index.items.len() == 2
+        assert signature(source, index.items[1]) == "pub fn second() -> u64"
+        assert source[..index.items[0].end].ends_with("\r\n}")
+    }
+    for input in [r#"if ok { foo( }"#, r##""${if ok { foo( }}""##] {
+        let source = "fn f() { $input }\nfn next() {}"
+        let d: Vec<heme.Diagnostic> = []
+        let index = build_index(sample(source), mut d)
+        assert d.len() == 1 && d[0].code == .Some("mismatch")
+        assert index.items.len() == 2
+    }
+}
+
+test "interpolation and token limits keep an informational diagnostic even after many errors" {
+    let nested = r#""${"#.repeat(64)
+    nested.push("name")
+    nested.push(r#"}""#.repeat(64))
+    let d: Vec<heme.Diagnostic> = []
+    let tokens = scan(sample(nested), mut d)
+    assert d.is_empty()
+    assert tokens.len() == 129 && tokens[64].word
+    let deeper = "]".repeat(64)
+    deeper.push(r#""${"#)
+    deeper.push(nested)
+    deeper.push(r#"}""#)
+    let _ = scan(sample(deeper), mut d)
+    assert d.len() == 64 && d[63].code == .Some("interpolation-limit")
+    assert d[63].severity == .Information
+    d.clear()
+    let crowded = "]".repeat(64)
+    crowded.push("\"")
+    crowded.push(r"$x".repeat(131072))
+    crowded.push("\"")
+    let dropped = scan(sample(crowded), mut d)
+    assert dropped.is_empty()
+    assert d.len() == 64 && d[63].code == .Some("token-limit")
+    assert d[63].severity == .Information
+    for text in ["🍵", "\r\n"] {
+        d.clear()
+        let doc = sample(text)
+        problem(doc, mut d, 0, "token-limit", "Reached limit", .None)
+        assert d.len() == 1 && doc.offset_at(d[0].range.end) == .Some(text.len())
+    }
+}
+
+@tag("property")
+test "balanced random interpolation preserves word counts and matched token order" (seed: u64, mut t: std.Tape) {
+    let source = r#"""#
+    let count = 0u64
+    for _ in 0..(1 + t.pick(24)) {
+        let depth = t.pick(5)
+        for _ in 0..depth { source.push(r#"${""#) }
+        match t.pick(6) {
+            0 => source.push(r"$$x $${x()}"),
+            1 => source.push(r###"${r#"$x ${x()}"#}"###),
+            2 => { source.push(r"$x"); count += 1 },
+            3 => { source.push(r#"${x("]")}"#); count += 1 },
+            4 => { source.push(r"$$$x${x}"); count += 2 },
+            _ => source.push("🍵\r\n}.["),
+        }
+        for _ in 0..depth { source.push(r#""}"#) }
+    }
+    source.push("\"")
+    let doc = sample(source)
+    let d: Vec<heme.Diagnostic> = []
+    let tokens = scan(doc, mut d)
+    assert d.is_empty()
+    let seen = 0u64
+    let last = 0u64
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        assert last <= token.start && token.start < token.end && doc.range(token.start, token.end).is_some()
+        assert token.mate == 0 || (token.mate > i && token.mate < tokens.len())
+        if token.word {
+            assert spelling(source, token) == "x" && token.depth > 0
+            seen += 1
+        }
+        last = token.end
+    }
+    assert seen == count && last == source.len()
 }

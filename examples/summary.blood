@@ -1,0 +1,9 @@
+namespace bloodls.example
+
+/// Open receipt.blood and order.blood to follow both interpolations.
+pub fn summary(item: Line) -> str {
+    """
+        🧾 $GUESTS guests
+        ${if item.quantity == 0 { "No order" } else { "${subtotal(item)} yen" }}
+        """
+}

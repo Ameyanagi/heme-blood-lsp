@@ -65,62 +65,18 @@ priv fn raw_end(bytes: [u8], at: u64, hashes: u64) -> Option<u64> {
     .None
 }
 
-// Treat a complete interpolated literal as opaque, including any nested
-// literals in its expression holes. Bound recursion on incomplete input.
-priv fn quoted_end(bytes: [u8], at: u64, quote: Quote, nesting: u64) -> Option<u64> {
-    if nesting > 64 { return .None }
-    if quote is .Raw(hashes) { return raw_end(bytes, at, hashes) }
-    let width: u64 = match quote { .Block => 3, .Prefixed => 2, _ => 1 }
-    let i = at + width
-    let braces: u64 = 0
-    while i < bytes.len() {
-        let b = bytes[i]
-        if braces > 0 {
-            // r#r, r#b and r#c are ordinary tag names. Their following
-            // quotes must still recognize escapes and interpolation.
-            if escaped_identifier(bytes, i) {
-                i += 3
-                while i < bytes.len() && word_byte(bytes[i]) { i += 1 }
-                continue
-            }
-            if opening(bytes, i) is .Some(inner) {
-                i = quoted_end(bytes, i, inner, nesting + 1)?
-                continue
-            }
-            if b == '{' { braces += 1 }
-            if b == '}' { braces -= 1 }
-        } else if quote is .Character && (b == '\r' || b == '\n') {
-            return .None
-        } else if b == '\\' {
-            if quote is .Character && i + 1 < bytes.len() && (bytes[i + 1] == '\r' || bytes[i + 1] == '\n') {
-                return .None
-            }
-            i += 2
-            continue
-        } else if b == '$' && i + 1 < bytes.len() && (quote is .Ordinary || quote is .Block) {
-            if bytes[i + 1] == '$' { i += 2; continue }
-            if bytes[i + 1] == '{' { braces = 1; i += 2; continue }
-        } else if quote is .Block {
-            if b == '"' && i + 2 < bytes.len() && bytes[i + 1] == '"' && bytes[i + 2] == '"' {
-                return .Some(i + 3)
-            }
-        } else if quote is .Character {
-            if b == '\'' { return .Some(i + 1) }
-        } else if b == '"' {
-            return .Some(i + 1)
-        }
-        i += 1
-    }
-    .None
-}
-
 priv fn problem(doc: heme.Document, mut out: Vec<heme.Diagnostic>, at: u64, code: str,
     move message: str, opener: Option<u64>) {
     if out.len() >= 64 { return }
-    let .Some(range) = doc.range(at, at + 1) else { return }
+    // A token-limit diagnostic can fall on a Unicode scalar or CRLF in
+    // the literal text immediately following a $name interpolation.
+    let end = at + 1
+    if doc.text().matches_at(at, "\r\n") { end += 1 }
+    while end < doc.text().len() && !doc.text().is_char_boundary(end) { end += 1 }
+    let .Some(range) = doc.range(at, end) else { return }
     let issue = heme.Diagnostic {
         range, message, source: .Some("heme-blood"), code: .Some(code.clone())
-        severity: if code == "token-limit" { .Information } else { .Error }
+        severity: if code.ends_with("-limit") { .Information } else { .Error }
     }
     if opener is .Some(first) && doc.range(first, first + 1) is .Some(start) {
         issue.related_information.push(heme.RelatedInformation {
@@ -134,71 +90,213 @@ priv fn closer(b: u8) -> u8 {
     match b { '(' => ')', '[' => ']', '{' => '}', _ => 0 }
 }
 
-priv fn scan(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -> Vec<Token> {
-    let text = doc.text()
-    let bytes: [u8] = text
-    let tokens: Vec<Token> = []
-    let stack: Vec<u64> = []
-    let i: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
-    if text.matches_at(i, "#!") { i = std.bytes.find_byte2(bytes, i, bytes.len(), '\r', '\n') }
+priv struct Scanner {
+    tokens: Vec<Token> = []
+    stack: Vec<u64> = []
+}
+
+@derive(Copy)
+priv struct AnalysisLimit { at: u64, nesting: bool = false }
+
+priv fn emit(mut scanner: Scanner, token: Token) fails { AnalysisLimit } {
+    if scanner.tokens.len() >= 262144 { fail AnalysisLimit { at: token.start } }
+    scanner.tokens.push(token)
+}
+
+priv fn word_end(bytes: [u8], at: u64) -> u64 {
+    let i = at
+    while i < bytes.len() && word_byte(bytes[i]) { i += 1 }
+    i
+}
+
+// Character, byte and C string literals never have interpolation holes.
+priv fn plain_end(bytes: [u8], at: u64, quote: Quote) -> Option<u64> {
+    if quote is .Raw(hashes) { return raw_end(bytes, at, hashes) }
+    let character = quote is .Character
+    let i = at + if character { 1u64 } else { 2u64 }
     while i < bytes.len() {
+        if character && (bytes[i] == '\n' || bytes[i] == '\r') { break }
+        if bytes[i] == '\\' {
+            if character && i + 1 < bytes.len() && (bytes[i + 1] == '\r' || bytes[i + 1] == '\n') { break }
+            i += 2
+        } else if (character && bytes[i] == '\'') || (!character && bytes[i] == '"') {
+            return .Some(i + 1)
+        } else { i += 1 }
+    }
+    .None
+}
+
+// Each string is one token unless it contains a hole. In that case the
+// text chunks are non-word separators, and the first points to the last
+// so declaration scanning can jump over the entire string in one step.
+// All spans remain disjoint and sorted, including recursively nested holes.
+priv fn scan_string(doc: heme.Document, mut scanner: Scanner, mut diagnostics: Vec<heme.Diagnostic>,
+    at: u64, block: bool, nesting: u64) -> Option<u64> fails { AnalysisLimit } {
+    let bytes: [u8] = doc.text()
+    let first = scanner.tokens.len()
+    let depth = scanner.stack.len() + nesting
+    let width: u64 = if block { 3 } else { 1 }
+    let start = at
+    let i = at + width
+    while i < bytes.len() {
+        i = std.bytes.find_byte3(bytes, i, bytes.len(), '"', '\\', '$')
+        if i == bytes.len() { break }
+        if bytes[i] == '\\' { i += 2; continue }
+        if bytes[i] == '"' {
+            if block && !doc.text().matches_at(i, "\"\"\"") { i += 1; continue }
+            if first != scanner.tokens.len() {
+                scanner.tokens[first] = Token { mate: scanner.tokens.len(), ..scanner.tokens[first] }
+            }
+            emit(mut scanner, Token { start, end: i + width, depth })?
+            return .Some(i + width)
+        }
+        i += 1
+        if i == bytes.len() { break }
+        if bytes[i] == '$' { i += 1; continue }
+        if bytes[i] == '{' {
+            if nesting >= 64 { fail AnalysisLimit { at: i - 1, nesting: true } }
+            emit(mut scanner, Token { start, end: i + 1, depth })?
+            let .Some(close) = scan_code(doc, mut scanner, mut diagnostics, i + 1, nesting + 1)? else { return .None }
+            start = close
+            i = close + 1
+        } else if letter(bytes[i]) {
+            emit(mut scanner, Token { start, end: i, depth })?
+            let end = word_end(bytes, i)
+            emit(mut scanner, Token { start: i, end, depth: depth + 1, word: true })?
+            start = end
+            i = end
+        }
+    }
+    .None
+}
+
+priv fn skip_trivia(bytes: [u8], at: u64) -> u64 {
+    let i = at
+    while i < bytes.len() {
+        if bytes[i] <= 32 || bytes[i] >= 128 { i += 1; continue }
+        if bytes[i] != '/' || i + 1 >= bytes.len() || bytes[i + 1] != '/' { break }
+        i = std.bytes.find_byte2(bytes, i, bytes.len(), '\r', '\n')
+    }
+    i
+}
+
+@derive(Copy)
+priv struct Frame { floor: u64, hole: bool, braces: u64 = 0 }
+
+priv fn close_group(doc: heme.Document, mut scanner: Scanner, mut diagnostics: Vec<heme.Diagnostic>,
+    mut frame: Frame, at: u64) {
+    if scanner.stack.len() == frame.floor {
+        problem(doc, mut diagnostics, at, "unexpected", "Unexpected closing delimiter", .None)
+        return
+    }
+    let bytes: [u8] = doc.text()
+    let last = scanner.stack.len() - 1
+    let open = scanner.tokens[scanner.stack[last]]
+    let expected = closer(bytes[open.start])
+    if bytes[at] != expected {
+        let wanted = std.text.from_scalar(expected.to_u32())
+        problem(doc, mut diagnostics, at, "mismatch", "Expected '$wanted' here", .Some(open.start))
+        // Recover a block boundary after missing ) or ]. For an extra
+        // closer before the last brace, retain the original stack order.
+        if bytes[at] == '}' && frame.braces > 0 {
+            let next = skip_trivia(bytes, at + 1)
+            if frame.hole || frame.braces > 1 || next == bytes.len() || bytes[next] != '}' {
+                while last > frame.floor && bytes[scanner.tokens[scanner.stack[last]].start] != '{' { last -= 1 }
+            }
+        }
+    }
+    let index = scanner.stack[last]
+    scanner.stack.truncate(last)
+    if bytes[scanner.tokens[index].start] == '{' { frame.braces -= 1 }
+    scanner.tokens[index] = Token { mate: scanner.tokens.len(), ..scanner.tokens[index] }
+}
+
+// The stack below 'floor' belongs to an enclosing expression. Each hole
+// matches delimiters independently, even while an edit leaves it malformed.
+priv fn scan_code(doc: heme.Document, mut scanner: Scanner, mut diagnostics: Vec<heme.Diagnostic>,
+    at: u64, nesting: u64) -> Option<u64> fails { AnalysisLimit } {
+    let bytes: [u8] = doc.text()
+    let frame = Frame { floor: scanner.stack.len(), hole: nesting > 0 }
+    let i = at
+    while i < bytes.len() {
+        i = skip_trivia(bytes, i)
+        if i == bytes.len() { break }
         let b = bytes[i]
-        if b <= 32 || b >= 128 { i += 1; continue }
-        if b == '/' && i + 1 < bytes.len() && bytes[i + 1] == '/' {
-            i = std.bytes.find_byte2(bytes, i, bytes.len(), '\r', '\n')
-            continue
-        }
-        if tokens.len() >= 262144 {
-            problem(doc, mut diagnostics, i, "token-limit", "Analysis stopped at 262144 tokens", .None)
-            return []
-        }
+        if b == '}' && frame.hole && frame.braces == 0 { break }
         let start = i
         let word = false
         if opening(bytes, i) is .Some(quote) {
-            if quoted_end(bytes, i, quote, 0) is .Some(end) {
-                i = end
+            let first = scanner.tokens.len()
+            let issues = diagnostics.len()
+            let string = quote is .Ordinary || quote is .Block
+            let end = if string {
+                scan_string(doc, mut scanner, mut diagnostics, i, quote is .Block, nesting)?
+            } else { plain_end(bytes, i, quote) }
+            if end is .Some(next) {
+                i = next
+                if string { continue }
+            } else if nesting > 0 {
+                return .None
             } else if quote is .Character {
                 problem(doc, mut diagnostics, start, "literal", "Unclosed character literal", .None)
                 i = std.bytes.find_byte2(bytes, start + 1, bytes.len(), '\r', '\n')
-                if i == bytes.len() { return tokens }
+                if i == bytes.len() { return .None }
             } else {
-                problem(doc, mut diagnostics, i, "literal", "Unclosed literal or interpolation nested beyond 64 levels", .None)
-                return tokens
+                // A partial string cannot leak phantom names or its inner
+                // problems into the rest of the editor snapshot.
+                scanner.tokens.truncate(first)
+                diagnostics.truncate(issues)
+                problem(doc, mut diagnostics, start, "literal", "Unclosed literal or interpolation", .None)
+                return .None
             }
         } else if word_byte(b) {
             word = letter(b)
             if escaped_identifier(bytes, i) { i += 2 }
-            while i < bytes.len() && word_byte(bytes[i]) { i += 1 }
+            i = word_end(bytes, i)
         } else if b == '.' && i + 1 < bytes.len() && bytes[i + 1] == '.' {
             // A range or record spread never qualifies the following name.
             i += 2
             if i < bytes.len() && bytes[i] == '=' { i += 1 }
-        } else {
-            i += 1
-        }
-        let token = Token { start, end: i, depth: stack.len(), word }
+        } else { i += 1 }
+
+        let depth = scanner.stack.len() + nesting
         if closer(b) != 0 {
-            stack.push(tokens.len())
+            scanner.stack.push(scanner.tokens.len())
+            if b == '{' { frame.braces += 1 }
         } else if b == ')' || b == ']' || b == '}' {
-            if (try stack.pop()) is .Ok(index) {
-                let open = tokens[index]
-                let expected = closer(bytes[open.start])
-                if b != expected {
-                    let wanted = std.text.from_scalar(expected.to_u32())
-                    problem(doc, mut diagnostics, start, "mismatch", "Expected '$wanted' here", .Some(open.start))
-                }
-                tokens[index] = Token { mate: tokens.len(), ..open }
-            } else {
-                problem(doc, mut diagnostics, start, "unexpected", "Unexpected closing delimiter", .None)
-            }
+            close_group(doc, mut scanner, mut diagnostics, mut frame, start)
         }
-        tokens.push(token)
+        emit(mut scanner, Token { start, end: i, depth, word })?
     }
-    for index in stack {
-        let at = tokens[index].start
-        let wanted = std.text.from_scalar(closer(bytes[at]).to_u32())
-        problem(doc, mut diagnostics, at, "unclosed", "Missing closing '$wanted'", .None)
+    if nesting > 0 && i == bytes.len() { return .None }
+    for index in scanner.stack[frame.floor..] {
+        let start = scanner.tokens[index].start
+        let wanted = std.text.from_scalar(closer(bytes[start]).to_u32())
+        problem(doc, mut diagnostics, start, "unclosed", "Missing closing '$wanted'", .None)
         if diagnostics.len() == 64 { break }
     }
-    tokens
+    scanner.stack.truncate(frame.floor)
+    .Some(i)
+}
+
+priv fn scan(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -> Vec<Token> {
+    let text = doc.text()
+    let bytes: [u8] = text
+    let scanner = Scanner {}
+    let i: u64 = if text.starts_with("\u{feff}") { 3 } else { 0 }
+    if text.matches_at(i, "#!") { i = std.bytes.find_byte2(bytes, i, bytes.len(), '\r', '\n') }
+    try {
+        let _ = scan_code(doc, mut scanner, mut diagnostics, i, 0)?
+    } catch {
+        AnalysisLimit { at, nesting } => {
+            if diagnostics.len() >= 64 { diagnostics.truncate(63) }
+            if nesting {
+                problem(doc, mut diagnostics, at, "interpolation-limit", "Analysis stopped at 64 nested interpolations", .None)
+            } else {
+                problem(doc, mut diagnostics, at, "token-limit", "Analysis stopped at 262144 tokens", .None)
+            }
+            return []
+        }
+    }
+    scanner.tokens
 }

@@ -35,6 +35,10 @@ picker or use the development host below.
    with Ctrl+Space.
 4. Append ` [)` to the line containing 🍡. The closing `)` gets an error.
    Undo the edit and the problem clears.
+5. Open `examples/summary.blood` too. Use F12 on `GUESTS` after the receipt
+   emoji or hover over `subtotal` inside the nested string. Add a second
+   dollar sign in `${subtotal(item)}` and check that Find All References
+   drops this call. Undo to restore it.
 
 To try the built extension without installing it, run this after packaging.
 
@@ -67,10 +71,15 @@ while creating Blood's local package receipt.
 
 The scanner follows [Blood's language guide](https://github.com/anomalyco/blood/blob/v0.0.26/docs/guide/language.md)
 and [literal forms](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/syntax/parse/string/scan.blood).
-It skips comments and treats entire literals, including interpolation
-expressions, as opaque. Heme applies incremental edits in order. The service
-rebuilds the affected index from the committed snapshot and drops it on
-close or loss of synchronization.
+It indexes `$name` and `${expression}` in ordinary, tagged and triple-quoted
+strings, including nested interpolations. A doubled dollar sign (`$$`) is
+literal. In `"$item.price"` only `item` is code. Use `"${item.price}"` for
+an expression. Comments, character literals, raw strings, byte strings and
+C strings stay out of navigation. Each interpolation has its own delimiter
+stack. The scanner drops partial references in an unterminated string.
+Heme applies incremental edits in order. The service rebuilds the affected
+index from the committed snapshot and drops it on close or loss of
+synchronization.
 
 For a declaration such as `pub fn std.os.ExitCleanup.clear()`, Outline shows
 `std.os.ExitCleanup.clear`, while F12 selects just `clear`. A call can use
@@ -90,7 +99,9 @@ declarations with the same name are omitted from navigation and suggestions.
 Use `blood check` separately for full syntax and type checking.
 
 The service limits each snapshot to 262,144 tokens and 64 diagnostics,
-and interpolation to 64 nested levels. It offers up to 128 completions.
+and expression interpolation to 64 nested levels. If either analysis
+limit is exceeded, the service publishes an informational diagnostic and
+discards that snapshot's index. It offers up to 128 completions.
 Outline and references reject results over 4,096 entries.
 
 ## Verify

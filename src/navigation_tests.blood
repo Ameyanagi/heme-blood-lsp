@@ -345,3 +345,69 @@ fn check(xs: Vec<Line>, y: Status) {
     let no_target = server.handle(query("definition", "use", 4, 2))?
     results(no_target)?.as_null()?
 }
+
+test "interpolation participates in navigation with precise multiline Unicode positions" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let lib = "namespace demo\npub const COUNT: u64 = 3\npub fn twice(n: u64) -> u64 { n * 2 }"
+    let _ = server.handle(opened("lib", lib))?
+    let source = r####"namespace demo
+"🍵 $COUNT ${twice(COUNT)} $$COUNT $${twice(0)}"
+"""
+    ${if true { "${demo.twice(3)}" } else { r#"${twice(1)}"# }}
+    $COUNT$COUNT
+    """
+"$twice() ${twice(4)}" // $COUNT
+r"$COUNT ${twice(COUNT)}"
+"####.replace("\n", "\r\n")
+    let opened_use = server.handle(opened("use", source))?
+    assert diagnostics(opened_use)?.is_empty()
+    let hover = server.handle(query("hover", "use", 1, 6))?
+    assert results(hover)?.field("contents")?.field("value")?.as_str()? == "pub const COUNT: u64"
+    let span = results(hover)?.field("range")?.decode<heme.Range>()?
+    assert span.start == heme.Position { line: 1, character: 5 }
+    assert span.end == heme.Position { line: 1, character: 10 }
+    let uses = server.handle(query("references", "lib", 1, 10))?
+    let constants = results(uses)?.decode<Vec<heme.Location>>()?
+    assert constants.len() == 4
+    assert constants[0].range == span
+    assert constants[1].range.start == heme.Position { line: 1, character: 19 }
+    assert constants[2].range.start == heme.Position { line: 4, character: 5 }
+    assert constants[3].range.start == heme.Position { line: 4, character: 11 }
+    let jump = server.handle(query("definition", "use", 3, 28))?
+    let locs = results(jump)?.decode<Vec<heme.Location>>()?
+    assert locs.len() == 1 && locs[0].uri == "file:///lib.blood"
+    assert locs[0].range.start == heme.Position { line: 2, character: 7 }
+    let refs = server.handle(query("references", "use", 3, 25))?
+    let locations = results(refs)?.decode<Vec<heme.Location>>()?
+    assert locations.len() == 3
+    assert locations[0].range.start == heme.Position { line: 1, character: 13 }
+    assert locations[1].range.start == heme.Position { line: 3, character: 24 }
+    assert locations[2].range.start == heme.Position { line: 6, character: 12 }
+    for (line, col) in [(1u64, 31u64), (1u64, 39u64), (6u64, 3u64), (7u64, 4u64)] {
+        let ignored = server.handle(query("definition", "use", line, col))?
+        results(ignored)?.as_null()?
+    }
+}
+
+test "an incremental dollar escape removes a reference and clears just the edited interpolation" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let source = r#"namespace demo
+pub const COUNT: u64 = 3
+"🍵 ${COUNT[)} $COUNT""#
+    let opened_use = server.handle(opened("use", source))?
+    let d = diagnostics(opened_use)?
+    assert d.len() == 1 && d[0].code == .Some("mismatch")
+    let query_uses = query("references", "use", 1, 10)
+    let before = server.handle(query_uses)?
+    assert results(before)?.decode<Vec<heme.Location>>()?.len() == 2
+    let edit = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///use.blood","version":2},"contentChanges":[{"range":{"start":{"line":2,"character":4},"end":{"line":2,"character":4}},"text":"$"}]}}"#
+    let changed = server.handle(edit)?
+    assert diagnostics(changed)?.is_empty()
+    let after = server.handle(query_uses)?
+    let refs = results(after)?.decode<Vec<heme.Location>>()?
+    assert refs.len() == 1 && refs[0].range.start == heme.Position { line: 2, character: 17 }
+}
