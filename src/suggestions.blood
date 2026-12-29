@@ -24,8 +24,7 @@ priv fn outline(mut files: Files, ctx: heme.Context) -> heme.Answer<Vec<heme.Doc
         let .Some(range) = doc.range(item.start, item.end) else { continue }
         let .Some(selection_range) = doc.range(token.start, token.end) else { continue }
         let (kind, _) = kinds(item.kind)
-        let first = if item.kind is .Method { index.tokens[item.name - 2].start } else { token.start }
-        let name = doc.text()[first..token.end].clone()
+        let name = display_name(doc.text(), index, item)
         symbols.push(heme.DocumentSymbol {
             name, kind, range, selection_range, detail: .Some(signature(doc.text(), item))
         })
@@ -58,7 +57,7 @@ priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
     let .Some((word, start, end)) = prompt(doc.text(), index, offset) else { return .Empty }
     let .Some(path) = qualifier(doc.text(), index.tokens, word) else { return .Empty }
     let .Some(range) = doc.range(start, end) else { return .Empty }
-    let site = Site { uri: doc.uri(), module: namespace_at(index, word), path }
+    let site = site_at(doc.uri(), index, word, path)
     let prefix = doc.text()[start..offset]
     let items: Vec<heme.CompletionItem> = []
     let seen = Set.new<str>()
@@ -71,8 +70,7 @@ priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
         for item in other.items {
             let name = spelling(source.text(), other.tokens[item.name])
             if !name.starts_with(prefix) { continue }
-            let receiver = owner(source.text(), other, item)
-            if !visible(site, uri, namespace_at(other, item.name), receiver, item) { continue }
+            if !visible(site, uri, binding_module(other, item), owner(other, item), item) { continue }
             if seen.contains(name) {
                 let _ = duplicates.insert(name.to_owned())
                 continue

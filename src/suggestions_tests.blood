@@ -98,3 +98,62 @@ test "service completion does not expose modified private declarations" {
     assert items.len() == 1
     assert items[0].label == "Public"
 }
+
+test "qualified outlines preserve the written path and select only its leaf" {
+    let server = blood_server()
+    let caps = r#"{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true,"symbolKind":{"valueSet":[6,12,23]}}}}"#
+    let _ = server.handle(INIT.replace("{}", caps))?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", QUALIFIED))?
+    let reply = server.handle(query("documentSymbol", "lib", 0, 0))?
+    let symbols = results(reply)?.decode<Vec<heme.DocumentSymbol>>()?
+    assert symbols.len() == 9
+    assert symbols[0].name == "std.os.args"
+    assert symbols[0].kind == .Function
+    assert symbols[0].selection_range.start == heme.Position { line: 2, character: 14 }
+    assert symbols[1].name == "std.os.Fd"
+    assert symbols[1].kind == .Struct
+    assert symbols[2].name == "std.os.Argv"
+    assert symbols[2].kind == .Interface
+    assert symbols[4].name == "std.os.ExitCleanup.clear"
+    assert symbols[4].kind == .Method
+    assert symbols[4].selection_range.start == heme.Position { line: 6, character: 26 }
+    assert symbols[5].name == "std.os.Fd.DEFAULT"
+    assert symbols[5].kind == .Constant
+}
+
+test "complete qualified receivers and direct leaves without encoding paths in replacement text" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", QUALIFIED))?
+    let uses = "namespace consumer\nstd . os . ar\nstd.os.ExitCleanup . cl\nstd.os.F\nstd.os.A\nnamespace std.os\nar\nExitCleanup.cl\nFd.DE"
+    let _ = server.handle(opened("use", uses))?
+    for (row, col, prefix, leaf) in [
+        (1u64, 13u64, 2u64, "args"), (2u64, 23u64, 2u64, "clear"),
+        (3u64, 8u64, 1u64, "Fd"), (4u64, 8u64, 1u64, "Argv"),
+        (6u64, 2u64, 2u64, "args"), (7u64, 14u64, 2u64, "clear"), (8u64, 5u64, 2u64, "DEFAULT"),
+    ] {
+        let reply = server.handle(completion_request(row, col))?
+        let items = results(reply)?.decode<heme.CompletionList>()?.items
+        assert items.len() == 1
+        assert items[0].label == leaf
+        let edit = items[0].text_edit.clone().get()?
+        assert edit.range.start == heme.Position { line: row, character: col - prefix }
+        assert edit.new_text == leaf
+    }
+}
+
+test "qualified declaration completion treats siblings as local only inside that item" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", QUALIFIED))?
+    let _ = server.handle(opened("use", "namespace std\npub fn std.os.same() {\n  ar\n}\nfn other() {\n  ar\n}"))?
+    let answer = server.handle(completion_request(2, 4))?
+    let items = results(answer)?.decode<heme.CompletionList>()?.items
+    assert items.len() == 1
+    assert items[0].label == "args"
+    let unrelated = server.handle(completion_request(5, 4))?
+    assert results(unrelated)?.decode<heme.CompletionList>()?.items.is_empty()
+}

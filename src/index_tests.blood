@@ -21,7 +21,7 @@ pub fn r#test() {}
     let make = index.items[3]
     assert make.kind == .Method
     assert namespace_at(index, make.name) == "shop.cart"
-    assert owner(text, index, make) == "Line"
+    assert owner(index, make) == "Line"
     assert signature(text, make) == "pub fn Line.make(\n    n: u64\n) -> Line needs { demo.Log } fails { demo.Bad }"
     assert text[make.start..make.end].ends_with("Line { count: n } }")
     assert index.items[4].hidden
@@ -66,4 +66,45 @@ pub fn use_it() -> Pair { (SIZE, FLAGS) }"#
     assert text[flags.start..flags.end] == "priv const FLAGS: u64 =\n    1 |\n    2"
     assert signature(text, index.items[2]) == "type Pair =\n    (u64,\n     u64)"
     assert signature(text, index.items[3]) == "pub type Small = u64\n    where self <=\n        SIZE"
+}
+
+test "contextual names inside contracts and expressions never introduce another declaration" {
+    let text = r#"namespace demo
+pub fn open(service: State) -> bool requires service is .Ready { true }
+pub const READY: bool = service is .Ready
+priv const VALID: bool =
+    type is .Checked
+pub fn second(trait: State) requires
+    trait is .Ready {}
+pub type Enabled = u64 where service is .Ready
+pub service Clock {}
+pub trait Sized {}
+"#
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(text), mut d)
+    assert index.items.len() == 7
+    assert signature(text, index.items[0]) == "pub fn open(service: State) -> bool requires service is .Ready"
+    let ready = index.items[1]
+    assert text[ready.start..ready.end] == "pub const READY: bool = service is .Ready"
+    let valid = index.items[2]
+    assert text[valid.start..valid.end] == "priv const VALID: bool =\n    type is .Checked"
+    assert signature(text, index.items[3]) == "pub fn second(trait: State) requires\n    trait is .Ready"
+    assert signature(text, index.items[4]) == "pub type Enabled = u64 where service is .Ready"
+    assert signature(text, index.items[5]) == "pub service Clock"
+    assert signature(text, index.items[6]) == "pub trait Sized"
+}
+
+test "intrinsic signatures preserve the complete binding and stop before following attributes" {
+    let text = r#"namespace demo
+pub fn count(n: u64) -> u64 = @intrinsic("popcount");
+priv fn base() -> u64 =
+    @intrinsic("base")
+@inline
+pub fn ordinary() -> u64 { base() }"#
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(text), mut d)
+    assert index.items.len() == 3
+    assert signature(text, index.items[0]) == "pub fn count(n: u64) -> u64 = @intrinsic(\"popcount\")"
+    assert signature(text, index.items[1]) == "priv fn base() -> u64 =\n    @intrinsic(\"base\")"
+    assert signature(text, index.items[2]) == "pub fn ordinary() -> u64"
 }

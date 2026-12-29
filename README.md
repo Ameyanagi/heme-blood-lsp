@@ -72,6 +72,15 @@ expressions, as opaque. Heme applies incremental edits in order. The service
 rebuilds the affected index from the committed snapshot and drops it on
 close or loss of synchronization.
 
+For a declaration such as `pub fn std.os.ExitCleanup.clear()`, Outline shows
+`std.os.ExitCleanup.clear`, while F12 selects just `clear`. A call can use
+the full path or `ExitCleanup.clear()` in the `std.os` namespace. Bare names
+inside a qualified declaration can refer to siblings in that namespace.
+Spaces and comments around dots are ignored. The scanner treats leading
+lowercase path components as namespaces and an uppercase component as
+the start of a receiver name. Lowercase companion types and uppercase
+namespace components can therefore give incorrect results.
+
 This is a lexical approximation. It recognizes calls by a following
 `(` or `<`, so passing a function as a value may produce no result. It
 doesn't infer receivers for `some_variable.f()`, resolve locals or generic

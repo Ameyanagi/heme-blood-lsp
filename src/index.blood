@@ -7,6 +7,7 @@ priv enum Kind { Function, Method, Struct, Enum, Trait, Alias, Constant, Service
 priv struct Item {
     kind: Kind
     name: u64
+    prefix: Option<u64> = .None
     start: u64
     signature_end: u64
     end: u64
@@ -15,10 +16,15 @@ priv struct Item {
 
 priv struct Section { first: u64, name: str }
 
+// Only qualified declarations need an entry. A missing module means the
+// receiver is relative to the containing namespace, as in Line.make.
+priv struct Prefix { module: str, receiver: str }
+
 priv struct Index {
     tokens: Vec<Token>
     sections: Vec<Section> = []
     items: Vec<Item> = []
+    prefixes: Vec<Prefix> = []
 }
 
 priv fn kind_of(keyword: str) -> Option<Kind> {
@@ -40,6 +46,52 @@ priv fn namespace_at(index: Index, token: u64) -> view str from { index } {
     index.sections[after - 1].name
 }
 
+priv fn path_leaf(text: str, tokens: [Token], first: u64) -> u64 {
+    let i = first
+    while i + 2 < tokens.len() && spelling(text, tokens[i + 1]) == "." && tokens[i + 2].word { i += 2 }
+    i
+}
+
+// Assemble a path from identifier tokens. Spaces and comments around a
+// dot are trivia and never participate in a spelling comparison.
+priv fn join_path(text: str, tokens: [Token], first: u64, end: u64) -> str {
+    let path = ""
+    let i = first
+    while i < end {
+        if i > first { path.push(".") }
+        path.push(spelling(text, tokens[i]))
+        i += 2
+    }
+    path
+}
+
+// In std.os.ExitCleanup.clear the binding module is std.os and the
+// receiver is ExitCleanup. A lowercase path such as std.os.args has
+// no syntactic receiver. Keep the leaf token separate for editor ranges.
+priv fn declaration_prefix(text: str, tokens: [Token], first: u64, name: u64) -> Prefix {
+    let split = first
+    while split < name && !std.text.is_ascii_upper(text.byte(tokens[split].start)) { split += 2 }
+    Prefix { module: join_path(text, tokens, first, split), receiver: join_path(text, tokens, split, name) }
+}
+
+priv fn binding_module(index: Index, item: Item) -> view str from { index } {
+    if item.prefix is .Some(i) && !index.prefixes[i].module.is_empty() { return index.prefixes[i].module }
+    namespace_at(index, item.name)
+}
+
+priv fn owner(index: Index, item: Item) -> view str from { index } {
+    if item.prefix is .Some(i) { index.prefixes[i].receiver } else { "" }
+}
+
+priv fn display_name(text: str, index: Index, item: Item) -> str {
+    let name = spelling(text, index.tokens[item.name])
+    let .Some(i) = item.prefix else { return name.to_owned() }
+    let prefix = index.prefixes[i]
+    if prefix.module.is_empty() { return "${prefix.receiver}.$name" }
+    if prefix.receiver.is_empty() { return "${prefix.module}.$name" }
+    "${prefix.module}.${prefix.receiver}.$name"
+}
+
 priv fn word_at(index: Index, offset: u64, include_end: bool) -> Option<u64> {
     let after = std.slice.partition_point(index.tokens, |token| { token.start <= offset })
     if after == 0 { return .None }
@@ -48,6 +100,13 @@ priv fn word_at(index: Index, offset: u64, include_end: bool) -> Option<u64> {
     let token = index.tokens[i]
     if token.word && (offset < token.end || (include_end && offset == token.end)) { .Some(i) }
     else { .None }
+}
+
+priv fn enclosing_item(index: Index, at: u64) -> Option<Item> {
+    let after = std.slice.partition_point(index.items, |item| { item.start <= at })
+    if after == 0 { return .None }
+    let item = index.items[after - 1]
+    if at < item.end { .Some(item) } else { .None }
 }
 
 // A label in a declaration or constructor does not refer to a top-level
@@ -62,18 +121,26 @@ priv fn is_label(text: str, index: Index, word: u64) -> bool {
         if prev == "fn" || prev == "let" || prev == "for" { return true }
     }
     if token.depth != 1 { return false }
-    let after = std.slice.partition_point(index.items, |item| { item.start < token.start })
-    if after == 0 { return false }
-    let parent = index.items[after - 1]
-    parent.kind is .Enum && token.start > parent.signature_end && token.end <= parent.end
+    let .Some(parent) = enclosing_item(index, token.start) else { return false }
+    parent.kind is .Enum && token.start > parent.signature_end
 }
 
 // Constants and type aliases can continue across physical lines. Only a
 // subsequent declaration or a semicolon ends their top-level expression.
 priv fn begins_item(text: str, tokens: [Token], i: u64) -> bool {
     let part = spelling(text, tokens[i])
+    let before: view str = if i > 0 { spelling(text, tokens[i - 1]) } else { "" }
+    let after: view str = if i + 1 < tokens.len() { spelling(text, tokens[i + 1]) } else { "" }
+    if part == "@" { return !(before == "=" && after == "intrinsic") }
+    if before == "." { return false }
+    // These words can also be names in contracts or initializers, e.g.
+    // requires service is .Ready. Their presence alone is not an item.
+    if part == "type" || part == "service" || part == "trait" {
+        if after == "is" || before == "=" || before == "requires" || before == "where" { return false }
+    }
     match part {
-        ";" | "@" | "namespace" | "pub" | "priv" | "test" | "prop" | "impl" => true,
+        ";" | "namespace" | "pub" | "priv" | "test" | "impl" => true,
+        "prop" => after.starts_with("\"") || after.starts_with("r\"") || after.starts_with("r#"),
         "extern" | "shareable" | "linear" | "layer" | "bundle" => i + 1 < tokens.len() && tokens[i + 1].word,
         _ => kind_of(part).is_some() && i + 1 < tokens.len() && tokens[i + 1].word,
     }
@@ -112,26 +179,28 @@ priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -
     let tokens = scan(doc, mut diagnostics)
     let sections: Vec<Section> = []
     let items: Vec<Item> = []
+    let prefixes: Vec<Prefix> = []
+    let through: u64 = 0
     for i in 0..tokens.len() {
         let word = tokens[i]
-        if word.depth != 0 || !word.word || i + 1 == tokens.len() || !tokens[i + 1].word { continue }
+        if word.start < through || word.depth != 0 || !word.word ||
+            i + 1 == tokens.len() || !tokens[i + 1].word { continue }
         let keyword = spelling(text, word)
-        let name = i + 1
+        if !begins_item(text, tokens, i) { continue }
+        let name = path_leaf(text, tokens, i + 1)
         if keyword == "namespace" {
-            let path = spelling(text, tokens[name]).to_owned()
-            while name + 2 < tokens.len() && spelling(text, tokens[name + 1]) == "." && tokens[name + 2].word {
-                name += 2
-                path.push(".")
-                path.push(spelling(text, tokens[name]))
-            }
+            let path = join_path(text, tokens, i + 1, name + 1)
             sections.push(Section { first: i, name: move path })
+            through = tokens[name].end
             continue
         }
         let .Some(kind) = kind_of(keyword) else { continue }
-        if kind is .Function && name + 2 < tokens.len() &&
-            spelling(text, tokens[name + 1]) == "." && tokens[name + 2].word {
-            name += 2
-            kind = .Method
+        let prefix: Option<u64> = .None
+        if name != i + 1 {
+            let path = declaration_prefix(text, tokens, i + 1, name)
+            if kind is .Function && !path.receiver.is_empty() { kind = .Method }
+            prefix = .Some(prefixes.len())
+            prefixes.push(move path)
         }
         let first = i
         if kind is .Service {
@@ -142,9 +211,10 @@ priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -
         let hidden = first > 0 && spelling(text, tokens[first - 1]) == "priv"
         if hidden || (first > 0 && spelling(text, tokens[first - 1]) == "pub") { first -= 1 }
         let (signature_end, end) = extent(text, tokens, name, kind)
-        items.push(Item { kind, name, start: tokens[first].start, signature_end, end, hidden })
+        items.push(Item { kind, name, prefix, start: tokens[first].start, signature_end, end, hidden })
+        through = end
     }
-    Index { tokens, sections, items }
+    Index { tokens, sections, items, prefixes }
 }
 
 priv fn signature(text: str, item: Item) -> str {
@@ -154,8 +224,4 @@ priv fn signature(text: str, item: Item) -> str {
     while !text.is_char_boundary(end) { end -= 1 }
     let head = text[item.start..end]
     "$head…"
-}
-
-priv fn owner(text: str, index: Index, item: Item) -> view str from { text } {
-    if item.kind is .Method { spelling(text, index.tokens[item.name - 2]) } else { "" }
 }

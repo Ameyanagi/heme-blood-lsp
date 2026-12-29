@@ -211,3 +211,107 @@ test "a companion method and a namespace function may collide only for certain c
     let ambiguous = server.handle(query("definition", "use", 1, 21))?
     results(ambiguous)?.as_null()?
 }
+
+priv const QUALIFIED: str = r#"namespace std
+/// Retrieve command line arguments.
+pub fn std.os.args() -> Vec<str> needs { std.sys.Env } { [] }
+pub linear struct std.os.Fd { raw: u64 }
+pub shareable extern service std.os.Argv { fn get(i: u64) -> str; }
+pub service std.os.ExitCleanup {}
+pub fn std.os.ExitCleanup.clear() -> i32 needs { std.os.ExitCleanup } { 0 }
+pub const std.os.Fd.DEFAULT: u64 = 8
+pub type std.os.Code = u64
+pub enum std.os.State { Ready }
+pub trait std.os.Readable {}"#
+
+test "fully qualified public declarations navigate by leaf and respect their binding namespace" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", QUALIFIED))?
+    let uses = r#"namespace consumer
+std.os.args()
+std.os.Fd
+std.os.Argv
+std.os.ExitCleanup.clear()
+std.os.Fd.DEFAULT
+std.os.Code
+std.os.State.Ready
+std.os.Readable
+namespace std.os
+args()
+Fd
+Argv
+ExitCleanup.clear()
+Fd.DEFAULT
+namespace unrelated
+args()
+Fd
+ExitCleanup.clear()"#
+    let _ = server.handle(opened("use", uses))?
+    for (row, col, line, leaf) in [
+        (1u64, 8u64, 2u64, "args"), (2u64, 8u64, 3u64, "Fd"), (3u64, 8u64, 4u64, "Argv"),
+        (4u64, 9u64, 5u64, "ExitCleanup"), (4u64, 19u64, 6u64, "clear"),
+        (5u64, 11u64, 7u64, "DEFAULT"), (6u64, 8u64, 8u64, "Code"),
+        (7u64, 8u64, 9u64, "State"), (8u64, 8u64, 10u64, "Readable"),
+        (10u64, 1u64, 2u64, "args"), (11u64, 1u64, 3u64, "Fd"), (12u64, 1u64, 4u64, "Argv"),
+        (13u64, 13u64, 6u64, "clear"), (14u64, 4u64, 7u64, "DEFAULT"),
+    ] {
+        let result = server.handle(query("definition", "use", row, col))?
+        let locations = results(result)?.decode<Vec<heme.Location>>()?
+        assert locations.len() == 1
+        assert locations[0].uri == "file:///lib.blood"
+        let range = locations[0].range
+        assert range.start.line == line
+        let lib = server.workspace().context("file:///lib.blood").get()?
+        let start = lib.document.offset_at(range.start).get()?
+        let end = lib.document.offset_at(range.end).get()?
+        assert QUALIFIED[start..end] == leaf
+    }
+    let response = server.handle(query("hover", "use", 1, 9))?
+    let hover = results(response)?.field("contents")?.field("value")?.as_str()?
+    assert hover == "pub fn std.os.args() -> Vec<str> needs { std.sys.Env }\n\nRetrieve command line arguments."
+    for (row, col) in [(16u64, 1u64), (17u64, 1u64), (18u64, 13u64)] {
+        let missing = server.handle(query("definition", "use", row, col))?
+        results(missing)?.as_null()?
+    }
+    let calls = server.handle(query("references", "lib", 2, 15))?
+    assert results(calls)?.decode<Vec<heme.Location>>()?.len() == 2
+}
+
+test "definition accepts the identifier's end and dotted paths normalize intervening trivia" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", "namespace shop\npub fn item() {}\npub fn Line . make() {}"))?
+    let text = "namespace app\nshop.item()\nshop . item()\nshop  . Line . make()\nshop // note\n    . item()"
+    let _ = server.handle(opened("use", text))?
+    for (row, col, expected) in [(1u64, 9u64, 1u64), (2u64, 8u64, 1u64), (3u64, 18u64, 2u64), (5u64, 9u64, 1u64)] {
+        let answer = server.handle(query("definition", "use", row, col))?
+        assert results(answer)?.decode<Vec<heme.Location>>()?[0].range.start.line == expected
+    }
+    let references = server.handle(query("references", "lib", 1, 11))?
+    assert results(references)?.decode<Vec<heme.Location>>()?.len() == 3
+    let none = server.handle(query("hover", "use", 1, 9))?
+    results(none)?.as_null()?
+}
+
+test "qualified declarations can see bare names in their binding namespace" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", QUALIFIED))?
+    let uses = r#"namespace std
+pub fn std.os.use_fd(fd: Fd) {
+    args()
+    ExitCleanup.clear()
+}
+pub fn unrelated() { args() }"#
+    let _ = server.handle(opened("use", uses))?
+    for (row, col, expected) in [(1u64, 25u64, 3u64), (2u64, 5u64, 2u64), (3u64, 17u64, 6u64)] {
+        let answer = server.handle(query("definition", "use", row, col))?
+        assert results(answer)?.decode<Vec<heme.Location>>()?[0].range.start.line == expected
+    }
+    let unrelated = server.handle(query("definition", "use", 5, 23))?
+    results(unrelated)?.as_null()?
+}

@@ -19,6 +19,7 @@ cat > "$profile/driver/package.json" <<'EOF'
 }
 EOF
 export HEME_BLOOD_FIXTURES="$profile/examples"
+unset ELECTRON_RUN_AS_NODE
 mkdir -p "$HEME_BLOOD_FIXTURES"
 cp examples/*.blood "$HEME_BLOOD_FIXTURES/"
 display=()
@@ -29,5 +30,5 @@ timeout 90s "${display[@]}" "${VSCODE_BIN:-code}" \
   --skip-welcome --skip-release-notes \
   --extensionDevelopmentPath="$profile/driver" \
   --extensionTestsPath="$PWD/editors/vscode/test.cjs" \
-  "$HEME_BLOOD_FIXTURES" 2>&1 | tee "$profile/test.log"
+  "$HEME_BLOOD_FIXTURES" </dev/null 2>&1 | tee "$profile/test.log"
 grep -q 'Heme Blood passed' "$profile/test.log"

@@ -91,6 +91,23 @@ exports.run = async function () {
     assert.equal(problem.range.start.character, at.character + 2, 'UTF-16 position after emoji')
     assert.ok(await editor.edit(edit => edit.delete(new vscode.Range(at, problem.range.end))))
     await waitFor(() => diagnostics().length === 0, 'repair should clear the problem')
+
+    // Exercise a new qualified declaration without modifying the fixture on disk.
+    const extra = '\npub fn bloodls.example.extra() -> u64 { GUESTS }\n' +
+      'pub fn call() -> u64 { bloodls . example . extra() }\n'
+    assert.ok(await editor.edit(edit => edit.insert(order.positionAt(order.getText().length), extra)))
+    const full = 'bloodls.example.extra'
+    const outline = await run('DocumentSymbol', order.uri)
+    const entry = outline.find(symbol => symbol.name === full)
+    assert.ok(entry)
+    assert.equal(order.getText(entry.selectionRange), 'extra')
+    const path = 'bloodls . example . extra'
+    const end = position(order, path, path.length)
+    const jumps = await run('Definition', order.uri, end)
+    assert.equal(jumps.length, 1)
+    assert.ok((jumps[0].targetSelectionRange || jumps[0].range).isEqual(entry.selectionRange))
+    const partial = await run('CompletionItem', order.uri, end.translate(0, -2))
+    assert.ok(partial.items.some(item => item.label === 'extra' && item.detail?.includes(full)))
   } finally {
     await vscode.commands.executeCommand('workbench.action.files.revert')
   }
