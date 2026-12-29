@@ -141,6 +141,10 @@ priv fn scan(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -> Vec<T
                 i += 2
             }
             while i < bytes.len() && word_byte(bytes[i]) { i += 1 }
+        } else if b == '.' && i + 1 < bytes.len() && bytes[i + 1] == '.' {
+            // A range or record spread never qualifies the following name.
+            i += 2
+            if i < bytes.len() && bytes[i] == '=' { i += 1 }
         } else {
             i += 1
         }

@@ -1,0 +1,53 @@
+namespace bloodls
+
+test "hover docs attach through attributes and preserve the beginning of a long summary" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let docs = "namespace demo\r\n/// First line.\r\n// ordinary note\r\n"
+    for n in 2..15 { docs.push("/// Detail $n\r\n") }
+    docs.push("@derive(\r\n    Copy,\r\n    Eq\r\n)\r\n@tag(\"a closing ) in a string\")\r\npub struct Point {}")
+    let _ = server.handle(opened("lib", docs))?
+    let _ = server.handle(opened("use", "namespace demo\nfn make() -> Point { Point {} }"))?
+    let response = server.handle(query("hover", "use", 1, 13))?
+    let value = results(response)?.field("contents")?.field("value")?.as_str()?
+    assert value.starts_with("pub struct Point\n\nFirst line.\nDetail 2\n")
+    assert value.ends_with("\nDetail 12")
+    assert !value.contains("ordinary note")
+    assert !value.contains("@derive")
+}
+
+test "doc comments can precede or follow attributes and a blank line breaks the attachment" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let text = r#"namespace demo
+/// Detached.
+
+/// Documented.
+@derive(Copy)
+/// Extra note.
+@target(os: "linux") pub struct Point {}
+/// Old note.
+
+@derive(Copy)
+pub struct Unrelated {}"#
+    let _ = server.handle(opened("lib", text))?
+    let answer = server.handle(query("hover", "lib", 6, 33))?
+    assert results(answer)?.field("contents")?.field("value")?.as_str()? == "pub struct Point\n\nDocumented.\nExtra note."
+    let separate = server.handle(query("hover", "lib", 10, 12))?
+    assert results(separate)?.field("contents")?.field("value")?.as_str()? == "pub struct Unrelated"
+}
+
+test "long UTF-8 lines are shortened safely and docs inside attributes stay hidden" {
+    let text = "namespace demo\n/// Important "
+    for _ in 0..200 { text.push("🍵") }
+    text.push("\n@company.attribute(\n    \"not a doc\",\n    /// Inner details.\n    nested(2)\n)\n@inline pub fn demo() {}")
+    let doc = sample(text)
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(doc, mut d)
+    let result = hover_text(doc, index, index.items[0])
+    assert result.starts_with("pub fn demo()\n\nImportant 🍵")
+    assert result.ends_with("🍵…")
+    assert !result.contains("Inner details")
+}

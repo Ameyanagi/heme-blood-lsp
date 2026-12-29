@@ -50,27 +50,52 @@ priv fn word_at(index: Index, offset: u64, include_end: bool) -> Option<u64> {
     else { .None }
 }
 
+// A label in a declaration or constructor does not refer to a top-level
+// type. An enum's immediate body names variants, while the nested groups
+// can still contain actual references such as Payload(Node).
+priv fn is_label(text: str, index: Index, word: u64) -> bool {
+    let token = index.tokens[word]
+    if token.depth == 0 { return false }
+    if word + 1 < index.tokens.len() && spelling(text, index.tokens[word + 1]) == ":" { return true }
+    if word > 0 {
+        let prev = spelling(text, index.tokens[word - 1])
+        if prev == "fn" || prev == "let" || prev == "for" { return true }
+    }
+    if token.depth != 1 { return false }
+    let after = std.slice.partition_point(index.items, |item| { item.start < token.start })
+    if after == 0 { return false }
+    let parent = index.items[after - 1]
+    parent.kind is .Enum && token.start > parent.signature_end && token.end <= parent.end
+}
+
+// Constants and type aliases can continue across physical lines. Only a
+// subsequent declaration or a semicolon ends their top-level expression.
+priv fn begins_item(text: str, tokens: [Token], i: u64) -> bool {
+    let part = spelling(text, tokens[i])
+    match part {
+        ";" | "@" | "namespace" | "pub" | "priv" | "test" | "prop" | "impl" => true,
+        "extern" | "shareable" | "linear" | "layer" | "bundle" => i + 1 < tokens.len() && tokens[i + 1].word,
+        _ => kind_of(part).is_some() && i + 1 < tokens.len() && tokens[i + 1].word,
+    }
+}
+
 // An ordinary body starts with a top-level brace. Signature clauses also
 // use braces, so skip their matched groups while looking for the body.
 priv fn extent(text: str, tokens: [Token], name: u64, kind: Kind) -> (u64, u64) {
     let last = tokens[name].end
+    let header: Option<u64> = .None
     let i = name + 1
     while i < tokens.len() {
         let current = tokens[i]
         let part = spelling(text, current)
         if current.depth == 0 {
-            if part == ";" || part == "@" || part == "namespace" || part == "pub" || part == "priv" ||
-                (kind_of(part).is_some() && !(part == "fn" && i + 1 < tokens.len() && !tokens[i + 1].word)) {
-                break
-            }
+            if begins_item(text, tokens, i) { break }
             if kind is .Constant || kind is .Alias {
-                let gap = text[last..current.start]
-                if gap.contains("\n") || gap.contains("\r") { break }
-                if kind is .Constant && part == "=" { break }
+                if kind is .Constant && part == "=" && header.is_none() { header = .Some(last) }
             } else if part == "{" {
                 let before = spelling(text, tokens[i - 1])
                 if before != "needs" && before != "fails" && before != "from" && before != "ensures" {
-                    let end = if current.mate > 0 { tokens[current.mate].end } else { current.end }
+                    let end = if current.mate > 0 { tokens[current.mate].end } else { text.len() }
                     return (last, end)
                 }
             }
@@ -79,7 +104,7 @@ priv fn extent(text: str, tokens: [Token], name: u64, kind: Kind) -> (u64, u64) 
         last = tokens[i].end
         i += 1
     }
-    (last, last)
+    (header ?? last, last)
 }
 
 priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -> Index {
@@ -109,6 +134,10 @@ priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -
             kind = .Method
         }
         let first = i
+        if kind is .Service {
+            if first > 0 && spelling(text, tokens[first - 1]) == "extern" { first -= 1 }
+            if first > 0 && spelling(text, tokens[first - 1]) == "shareable" { first -= 1 }
+        }
         if first > 0 && spelling(text, tokens[first - 1]) == "linear" { first -= 1 }
         let hidden = first > 0 && spelling(text, tokens[first - 1]) == "priv"
         if hidden || (first > 0 && spelling(text, tokens[first - 1]) == "pub") { first -= 1 }

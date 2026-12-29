@@ -1,24 +1,23 @@
 namespace bloodls
 
 priv struct Candidate {
-    uri: str
+    uri: view str
     item: Item
-    module: str
-    receiver: str
+    module: view str
+    receiver: view str
 }
 
-priv fn candidates(files: Files, docs: heme.Documents, name: str) -> Vec<Candidate> {
+priv fn candidates(files: Files, docs: heme.Documents, name: str) -> Vec<Candidate> from { files, docs } {
     let choices: Vec<Candidate> = []
     for uri in docs.uris() {
         let .Some(doc) = docs.get(uri) else { continue }
         let .Some(index) = files.open.get_view(uri) else { continue }
         for item in index.items {
             if spelling(doc.text(), index.tokens[item.name]) != name { continue }
-            if choices.len() == 64 { return [] }
             choices.push(Candidate {
-                uri: uri.clone(), item
-                module: namespace_at(index, item.name).to_owned()
-                receiver: owner(doc.text(), index, item).to_owned()
+                uri, item
+                module: namespace_at(index, item.name)
+                receiver: owner(doc.text(), index, item)
             })
         }
     }
@@ -51,18 +50,25 @@ priv fn visible(site: Site, uri: str, module: str, receiver: str, item: Item) ->
         site.path.byte(module.len()) == '.' && site.path.ends_with(receiver)
 }
 
-priv fn unique(choices: [Candidate], doc: heme.Document, index: Index, word: u64) -> Option<u64> {
+priv fn matches_site(choice: Candidate, site: Site, call: bool) -> bool {
+    if !call && (choice.item.kind is .Function || choice.item.kind is .Method) { return false }
+    visible(site, choice.uri, choice.module, choice.receiver, choice.item)
+}
+
+priv fn unique(choices: [Candidate], doc: heme.Document, index: Index, word: u64,
+    target: Option<u64>) -> Option<u64> {
     let text = doc.text()
+    if is_label(text, index, word) { return .None }
     let path = qualifier(text, index.tokens, word)?
     let site = Site { uri: doc.uri(), module: namespace_at(index, word), path }
     let next: view str = if word + 1 < index.tokens.len() { spelling(text, index.tokens[word + 1]) } else { "" }
+    let call = next == "(" || next == "<"
+    // Filter unrelated receivers before checking for ambiguity. Otherwise
+    // every Type.new call would rescan every other constructor in the project.
+    if target is .Some(wanted) && !matches_site(choices[wanted], site, call) { return .None }
     let found: Option<u64> = .None
     for i in 0..choices.len() {
-        let choice = choices[i]
-        if !visible(site, choice.uri, choice.module, choice.receiver, choice.item) { continue }
-        if (choice.item.kind is .Function || choice.item.kind is .Method) && next != "(" && next != "<" {
-            continue
-        }
+        if !matches_site(choices[i], site, call) { continue }
         if found.is_some() { return .None }
         found = .Some(i)
     }
@@ -71,19 +77,19 @@ priv fn unique(choices: [Candidate], doc: heme.Document, index: Index, word: u64
 
 priv struct Resolution {
     range: heme.Range
-    name: str
+    name: view str
     choices: Vec<Candidate>
     chosen: u64
 }
 
-priv fn resolve(files: Files, ctx: heme.Context, pos: heme.Position) -> Option<Resolution> {
+priv fn resolve(files: Files, ctx: heme.Context, pos: heme.Position) -> Option<Resolution> from { files, ctx } {
     let doc = ctx.document
     let index = files.open.get_view(doc.uri())?
     let word = word_at(index, doc.offset_at(pos)?, false)?
     let token = index.tokens[word]
-    let name = spelling(doc.text(), token).to_owned()
+    let name = spelling(doc.text(), token)
     let choices = candidates(files, ctx.workspace.documents, name)
-    let chosen = unique(choices, doc, index, word)?
+    let chosen = unique(choices, doc, index, word, .None)?
     .Some(Resolution { range: doc.range(token.start, token.end)?, name, choices, chosen })
 }
 
@@ -91,21 +97,8 @@ priv fn hover(mut files: Files, ctx: heme.Context, pos: heme.Position) -> heme.A
     let .Some(hit) = resolve(files, ctx, pos) else { return .Empty }
     let choice = hit.choices[hit.chosen]
     let .Some(doc) = ctx.workspace.documents.get(choice.uri) else { return .Empty }
-    let text = signature(doc.text(), choice.item)
-    if doc.position_at(choice.item.start) is .Some(start) {
-        let first = start.line
-        while first > 0 && start.line - first < 12 {
-            let .Some(line) = doc.line(first - 1) else { break }
-            if line.len() > 512 || !line.trim_view().starts_with("///") { break }
-            first -= 1
-        }
-        if first < start.line { text.push("\n") }
-        for number in first..start.line {
-            let .Some(line) = doc.line(number) else { continue }
-            text.push("\n")
-            text.push(line.trim_view()[3..].trim_view())
-        }
-    }
+    let .Some(index) = files.open.get_view(choice.uri) else { return .Empty }
+    let text = hover_text(doc, index, choice.item)
     .Value(heme.Hover { text, range: .Some(hit.range) })
 }
 
@@ -116,7 +109,7 @@ priv fn definition(mut files: Files, ctx: heme.Context, pos: heme.Position) -> h
     let .Some(index) = files.open.get_view(choice.uri) else { return .Empty }
     let token = index.tokens[choice.item.name]
     let .Some(range) = doc.range(token.start, token.end) else { return .Empty }
-    .Value([heme.Location { uri: choice.uri.clone(), range }])
+    .Value([heme.Location { uri: choice.uri.to_owned(), range }])
 }
 
 priv fn references(mut files: Files, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
@@ -131,7 +124,7 @@ priv fn references(mut files: Files, ctx: heme.Context, pos: heme.Position, incl
             let token = index.tokens[i]
             if !token.word || spelling(doc.text(), token) != hit.name { continue }
             if !include && uri == choice.uri && i == choice.item.name { continue }
-            if unique(hit.choices, doc, index, i) != .Some(hit.chosen) { continue }
+            if unique(hit.choices, doc, index, i, .Some(hit.chosen)).is_none() { continue }
             if found.len() >= 4096 {
                 return .Error { code: heme.REQUEST_FAILED, message: "More than 4096 references in open files" }
             }

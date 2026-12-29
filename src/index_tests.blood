@@ -40,3 +40,30 @@ test "hover selection excludes punctuation and completion includes the name's ri
     assert word_at(index, 7, true) == .Some(1)
     assert word_at(index, 19, true) == .None
 }
+
+test "constants include initializers in their full range and aliases retain multiple lines" {
+    let text = r#"namespace sample
+pub const SIZE: u64 = 48 // trailing note
+priv const FLAGS: u64 =
+    1 |
+    2
+type Pair =
+    (u64,
+     u64)
+pub type Small = u64
+    where self <=
+        SIZE
+test "next" { assert true }
+pub fn use_it() -> Pair { (SIZE, FLAGS) }"#
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(text), mut d)
+    assert index.items.len() == 5
+    let size = index.items[0]
+    assert signature(text, size) == "pub const SIZE: u64"
+    assert text[size.start..size.end] == "pub const SIZE: u64 = 48"
+    let flags = index.items[1]
+    assert signature(text, flags) == "priv const FLAGS: u64"
+    assert text[flags.start..flags.end] == "priv const FLAGS: u64 =\n    1 |\n    2"
+    assert signature(text, index.items[2]) == "type Pair =\n    (u64,\n     u64)"
+    assert signature(text, index.items[3]) == "pub type Small = u64\n    where self <=\n        SIZE"
+}

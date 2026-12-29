@@ -68,3 +68,33 @@ test "completion returns unique visible declarations and removes ambiguous label
     assert offered.items[0].label == "apricot"
     assert !offered.is_incomplete
 }
+
+test "range and spread completion replaces only the operand" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("api", "namespace demo\npub const MAX: u64 = 5\npub fn base() -> P { P {} }"))?
+    let _ = server.handle(opened("use", "namespace demo\n0..MA\na[..MA]\nP { ..ba }\n0..demo.MA"))?
+    for (line, start, name) in [(1u64, 3u64, "MAX"), (2u64, 4u64, "MAX"), (3u64, 6u64, "base"), (4u64, 8u64, "MAX")] {
+        let response = server.handle(completion_request(line, start + 2))?
+        let items = results(response)?.decode<heme.CompletionList>()?.items
+        assert items.len() == 1
+        let edit = items[0].text_edit.clone().get()?
+        assert edit.new_text == name
+        assert edit.range.start == heme.Position { line, character: start }
+        assert edit.range.end.character == start + 2
+    }
+}
+
+test "service completion does not expose modified private declarations" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let defs = "namespace lib\npriv shareable service Hidden {}\npriv extern service Local {}\npriv shareable extern service Native {}\npub service Public {}"
+    let _ = server.handle(opened("api", defs))?
+    let _ = server.handle(opened("use", "namespace demo\nlib."))?
+    let reply = server.handle(completion_request(1, 4))?
+    let items = results(reply)?.decode<heme.CompletionList>()?.items
+    assert items.len() == 1
+    assert items[0].label == "Public"
+}

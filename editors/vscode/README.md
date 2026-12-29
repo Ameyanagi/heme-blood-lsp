@@ -3,8 +3,9 @@
 Open a local .blood file in the **Heme Blood** language mode. Hover over a
 function call, use Go to Definition, Find All References or Outline, or
 request completion partway through a name. Keep related files open for
-cross-file navigation. The extension includes a native stdio server and
-does not invoke the Blood compiler.
+cross-file navigation. The extension runs in Restricted Mode using only
+the bundled native stdio server. It never runs the Blood compiler or
+workspace code. Virtual workspaces are unsupported.
 
 This is a lexical tool. Diagnostics cover delimiters and unclosed literals.
 Use the compiler to check types and the complete Blood grammar. If another

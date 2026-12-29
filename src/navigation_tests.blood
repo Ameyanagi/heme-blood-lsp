@@ -91,3 +91,123 @@ test "ambiguity is silent and closing a conflicting file restores navigation" {
     let unique_result = server.handle(query("definition", "call", 1, 18))?
     assert results(unique_result)?.decode<Vec<heme.Location>>()?[0].uri == "file:///one.blood"
 }
+
+test "range and spread operands resolve without mistaking the operator for a receiver" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let defs = "namespace demo\npub const MAX: u64 = 5\nfn lim() -> u64 { MAX }\nfn base() -> P { P { a: 1 } }"
+    let calls = r#"namespace demo
+fn run() {
+0..MAX
+a[..MAX]
+a[0..MAX]
+0..lim()
+P { a: 2, ..base() }
+0..demo.MAX
+0..=MAX
+}"#
+    let _ = server.handle(opened("lib", defs))?
+    let _ = server.handle(opened("use", calls))?
+    for (row, col, line) in [(2u64, 3u64, 1u64), (3u64, 4u64, 1u64), (4u64, 5u64, 1u64),
+        (5u64, 3u64, 2u64), (6u64, 12u64, 3u64), (7u64, 9u64, 1u64), (8u64, 4u64, 1u64)] {
+        let answer = server.handle(query("definition", "use", row, col))?
+        let locations = results(answer)?.decode<Vec<heme.Location>>()?
+        assert locations.len() == 1
+        assert locations[0].range.start.line == line
+    }
+    let reply = server.handle(query("references", "lib", 1, 10))?
+    assert results(reply)?.decode<Vec<heme.Location>>()?.len() == 6
+}
+
+test "qualified references keep private services inside their namespace" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let api = "namespace lib\npriv shareable service A {}\npriv extern service B {}\npriv shareable extern service C {}\npub shareable service D {}"
+    let _ = server.handle(opened("api", api))?
+    let _ = server.handle(opened("use", "namespace remote\nlib.A\nlib.B\nlib.C\nlib.D"))?
+    for row in 1..4 {
+        let answer = server.handle(query("definition", "use", row, 4))?
+        results(answer)?.as_null()?
+    }
+    let public = server.handle(query("hover", "use", 4, 4))?
+    assert results(public)?.field("contents")?.field("value")?.as_str()? == "pub shareable service D"
+    let _ = server.handle(opened("sibling", "namespace lib\nA\nB\nC"))?
+    for row in 1..4 {
+        let answer = server.handle(query("definition", "sibling", row, 0))?
+        assert results(answer)?.decode<Vec<heme.Location>>()?[0].range.start.line == row
+    }
+}
+
+test "method lookup stays scoped when more than 64 unrelated types share a constructor name" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let defs = "namespace demo\n"
+    for i in 0..100 { defs.push("pub fn S$i.new() -> S$i { S$i {} }\n") }
+    let _ = server.handle(opened("lib", defs))?
+    let _ = server.handle(opened("use", "namespace demo\nS1.new()\nS99.new()\ndemo.S1.new()"))?
+    let answer = server.handle(query("definition", "use", 1, 3))?
+    assert results(answer)?.decode<Vec<heme.Location>>()?[0].range.start.line == 2
+    let last = server.handle(query("hover", "use", 2, 5))?
+    assert results(last)?.field("contents")?.field("value")?.as_str()? == "pub fn S99.new() -> S99"
+    let refs = server.handle(query("references", "use", 1, 3))?
+    assert results(refs)?.decode<Vec<heme.Location>>()?.len() == 2
+    let _ = server.handle(opened("other", "namespace demo\npub fn S1.new() -> S1 { S1 {} }"))?
+    let ambiguous = server.handle(query("definition", "use", 1, 3))?
+    results(ambiguous)?.as_null()?
+}
+
+test "fields and variant declaration names are not uses of an unrelated type" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let text = r#"namespace demo
+pub struct Node {}
+pub struct Holder { pub Node: Node }
+pub enum Status { Node, Has(Node), Payload { Node: Node } }
+pub enum Other {
+    @tag("x") Node(Node)
+    Pair { pub Node: Option<Node> }
+}
+fn use_it(n: Node) -> Holder { Holder { Node: n } }"#
+    let _ = server.handle(opened("lib", text))?
+    let hits = server.handle(query("references", "lib", 1, 12))?
+    let refs = results(hits)?.decode<Vec<heme.Location>>()?
+    assert refs.len() == 6
+    for (i, line, col) in [(0u64, 2u64, 30u64), (1u64, 3u64, 28u64), (2u64, 3u64, 51u64),
+        (3u64, 5u64, 19u64), (4u64, 6u64, 28u64), (5u64, 8u64, 13u64)] {
+        assert refs[i].range.start == heme.Position { line, character: col }
+    }
+    for (line, col) in [(2u64, 24u64), (3u64, 18u64), (5u64, 14u64)] {
+        let ignored = server.handle(query("hover", "lib", line, col))?
+        results(ignored)?.as_null()?
+    }
+}
+
+test "identical private methods in other files do not affect references to a public constructor" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", "namespace demo\npub fn Pen.new() {}"))?
+    let _ = server.handle(opened("other", "namespace demo\npriv fn Pen.new() {}\nfn local() { Pen.new() }"))?
+    let _ = server.handle(opened("use", "namespace demo\nfn run() { Pen.new() }"))?
+    let answer = server.handle(query("references", "use", 1, 15))?
+    let refs = results(answer)?.decode<Vec<heme.Location>>()?
+    assert refs.len() == 1
+    assert refs[0].uri == "file:///use.blood"
+}
+
+test "a companion method and a namespace function may collide only for certain callers" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", "namespace one\npub fn X.make() {}\nfn run() { X.make() }"))?
+    let _ = server.handle(opened("other", "namespace one.X\npub fn make() {}"))?
+    let _ = server.handle(opened("use", "namespace consumer\nfn outside() { one.X.make() }"))?
+    let refs = server.handle(query("references", "lib", 1, 10))?
+    assert results(refs)?.decode<Vec<heme.Location>>()?.len() == 1
+    let ambiguous = server.handle(query("definition", "use", 1, 21))?
+    results(ambiguous)?.as_null()?
+}

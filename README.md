@@ -4,7 +4,10 @@ A small language server written in Blood for editing Blood source. It uses
 [Heme](https://github.com/Ameyanagi/heme-lsp) for the Language Server Protocol
 and keeps a lexical index of open files. The native server only requests
 standard I/O. It never reads the project tree, runs workspace code, or
-starts the compiler's own language server.
+starts the compiler's own language server. The extension works in
+[Restricted Mode](https://code.visualstudio.com/api/extension-guides/workspace-trust).
+It always starts the bundled binary from the extension directory. Workspace
+settings cannot select the executable or its working directory.
 
 ## Try it in VS Code
 
@@ -28,7 +31,8 @@ picker or use the development host below.
 2. Run **Find All References** on `subtotal`. The two calls and declaration
    should appear. The example in the comment stays out of the results.
 3. Open **Outline** in `receipt.blood`. In `order.blood`, place the cursor
-   after `sub` in `subtotal` and request completion with Ctrl+Space.
+   after `sub` in `subtotal` or `GUE` in `0..GUESTS` and request completion
+   with Ctrl+Space.
 4. Append ` [)` to the line containing 🍡. The closing `)` gets an error.
    Undo the edit and the problem clears.
 
@@ -56,7 +60,7 @@ while creating Blood's local package receipt.
 | Feature | Behavior |
 | --- | --- |
 | Outline | Top-level functions, `T.f` methods, structs, enums, traits, type aliases, constants and services |
-| Hover | Declaration header and up to 12 immediately preceding `///` documentation lines |
+| Hover | Declaration header and the first 12 attached `///` lines, including docs above attributes |
 | Definition and references | Unique matches across open files, respecting namespace sections, explicit paths and file-private methods |
 | Completion | Visible declarations matching an identifier prefix, plus explicit paths such as `Line.`. The edit replaces the whole identifier. |
 | Diagnostics | Unmatched or mismatched `()`, `[]`, `{}` and unclosed literals, with negotiated UTF-8, UTF-16 or UTF-32 coordinates |
@@ -78,7 +82,6 @@ Use `blood check` separately for full syntax and type checking.
 
 The service limits each snapshot to 262,144 tokens and 64 diagnostics,
 and interpolation to 64 nested levels. It offers up to 128 completions.
-A lookup with more than 64 declarations of one spelling yields no match.
 Outline and references reject results over 4,096 entries.
 
 ## Verify
@@ -95,10 +98,12 @@ scripts/test-vscode.sh
 ```
 
 The Linux integration test needs `unzip`, `timeout`, and either an X display
-or `xvfb-run`. Set `VSCODE_BIN` if `code` is outside PATH. It unpacks the
-VSIX into a temporary profile, opens copies of the examples in the actual
-VS Code extension host and exercises every provider. The package script
-uses `npm ci` with the checked-in client lockfile.
+or `xvfb-run`. Set `VSCODE_BIN` if `code` is outside PATH. It loads the VSIX
+as a regular user extension in a fresh profile and opens a temporary copy
+of the examples folder. It checks that the workspace remains untrusted,
+that opening a Blood file activates the client automatically, and that
+every provider works. The package script uses `npm ci` with the checked-in
+client lockfile.
 
 ## Heme feedback
 

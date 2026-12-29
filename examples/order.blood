@@ -1,7 +1,13 @@
 namespace bloodls.example
 
+pub const GUESTS: u64 = 4
+
 /// Open receipt.blood alongside this file to navigate to Line and subtotal.
 pub fn order() -> u64 {
     let item = Line { label: "🍡 団子", price: 180, quantity: 3 }
-    subtotal(item)
+    let total: u64 = 0
+    for _ in 0..GUESTS {
+        total += subtotal(item)
+    }
+    total
 }

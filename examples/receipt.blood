@@ -1,6 +1,10 @@
 namespace bloodls.example
 
 /// A single item on a café receipt.
+@derive(
+    Eq,
+    Show
+)
 pub struct Line {
     label: str
     price: u64

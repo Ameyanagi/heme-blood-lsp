@@ -38,6 +38,7 @@ priv fn outline(mut files: Files, ctx: heme.Context) -> heme.Answer<Vec<heme.Doc
 priv fn prompt(text: str, index: Index, offset: u64) -> Option<(u64, u64, u64)> {
     if word_at(index, offset, true) is .Some(word) {
         let token = index.tokens[word]
+        if is_label(text, index, word) { return .None }
         if offset > token.start || (word > 0 && spelling(text, index.tokens[word - 1]) == ".") {
             return .Some((word, token.start, token.end))
         }

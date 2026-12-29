@@ -17,6 +17,8 @@ function position(doc, needle, delta = 0) {
 }
 
 exports.run = async function () {
+  assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, process.env.HEME_BLOOD_FIXTURES)
+  assert.equal(vscode.workspace.isTrusted, false, 'exercise the extension in Restricted Mode')
   const extension = vscode.extensions.getExtension('ameyanagi.heme-blood')
   assert.ok(extension)
   const other = await vscode.workspace.openTextDocument({ language: 'plaintext', content: 'fn sample()' })
@@ -28,6 +30,9 @@ exports.run = async function () {
   assert.equal(receipt.languageId, 'heme-blood')
   await vscode.window.showTextDocument(receipt, { preview: false })
   await waitFor(() => extension.isActive, 'opening .blood should activate Heme Blood')
+  assert.deepEqual(extension.packageJSON.activationEvents, ['onLanguage:heme-blood'])
+  assert.equal(extension.packageJSON.capabilities?.untrustedWorkspaces?.supported, true)
+  assert.equal(extension.packageJSON.capabilities?.virtualWorkspaces, false)
   const order = await open('order.blood')
   const editor = await vscode.window.showTextDocument(order, { preview: false })
   const run = (command, ...args) => vscode.commands.executeCommand('vscode.execute' + command + 'Provider', ...args)
@@ -38,6 +43,10 @@ exports.run = async function () {
     const text = c.value.replaceAll('&nbsp;', ' ')
     return text.includes('pub fn subtotal') && text.includes('Compute the line total in yen.')
   })))
+  const typeHover = await run('Hover', order.uri, position(order, '= Line', 3))
+  assert.ok(typeHover.some(h => h.contents.some(c =>
+    c.value.replaceAll('&nbsp;', ' ').includes('A single item on a café receipt.'))),
+  'hover preserves documentation above multiline attributes')
   for (const [at, name] of [[call, 'subtotal'], [position(order, '= Line', 3), 'Line']]) {
     const locations = await run('Definition', order.uri, at)
     assert.equal(locations.length, 1)
@@ -57,6 +66,18 @@ exports.run = async function () {
   const replaced = suggestion.range?.replacing || suggestion.range
   assert.equal(order.getText(replaced), 'subtotal')
 
+  const limit = position(order, '0..GUESTS', 6)
+  const limits = await run('Definition', order.uri, limit)
+  assert.equal(limits.length, 1)
+  assert.equal(order.getText(limits[0].targetSelectionRange || limits[0].range), 'GUESTS')
+  const orderSymbols = await run('DocumentSymbol', order.uri)
+  const constant = orderSymbols.find(symbol => symbol.name === 'GUESTS')
+  assert.equal(order.getText(constant.range), 'pub const GUESTS: u64 = 4')
+  const rangeItems = await run('CompletionItem', order.uri, limit)
+  const guests = rangeItems.items.find(item => item.label === 'GUESTS' && item.detail?.includes('const GUESTS'))
+  assert.ok(guests, 'a range should offer visible constants')
+  assert.equal(order.getText(guests.range?.replacing || guests.range), 'GUESTS')
+
   const diagnostics = () => vscode.languages.getDiagnostics(order.uri).filter(d => d.source === 'heme-blood')
   assert.equal(diagnostics().length, 0)
   const at = order.lineAt(position(order, '🍡').line).range.end
@@ -73,5 +94,6 @@ exports.run = async function () {
   } finally {
     await vscode.commands.executeCommand('workbench.action.files.revert')
   }
-  console.log('Heme Blood passed packaged VS Code tests')
+  assert.equal(vscode.workspace.isTrusted, false)
+  console.log('Heme Blood passed packaged VS Code tests in Restricted Mode')
 }
