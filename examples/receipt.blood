@@ -1,0 +1,19 @@
+namespace bloodls.example
+
+/// A single item on a café receipt.
+pub struct Line {
+    label: str
+    price: u64
+    quantity: u64
+}
+
+/// Compute the line total in yen.
+pub fn subtotal(item: Line) -> u64 {
+    item.price * item.quantity
+}
+
+pub fn receipt() -> u64 {
+    // subtotal() in a comment should stay out of Find All References.
+    let item = Line { label: "🍵 抹茶", price: 450, quantity: 2 }
+    subtotal(item)
+}

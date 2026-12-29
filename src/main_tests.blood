@@ -1,0 +1,38 @@
+namespace bloodls
+
+priv fn diagnostics(output: Vec<std.bytes.Bytes>) -> Vec<heme.Diagnostic> fails { std.json.Bad } {
+    std.json.Cursor.new(output[0]).field("params")?.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?
+}
+
+test "UTF-16 incremental repairs clear diagnostics and update the name index" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let before = server.handle(opened("edit", "namespace demo\r\nfn alpha() { \"🍵\" ] }"))?
+    let issues = diagnostics(before)?
+    assert !issues.is_empty()
+    assert issues[0].range.start == heme.Position { line: 1, character: 18 }
+    let after = server.handle(r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///edit.blood","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":18},"end":{"line":1,"character":19}},"text":""},{"range":{"start":{"line":1,"character":3},"end":{"line":1,"character":8}},"text":"renamed"}]}}"#)?
+    assert diagnostics(after)?.is_empty()
+    assert std.json.Cursor.new(after[0]).field("params")?.field("version")?.as_i64()? == 2
+    let updated = server.handle(query("hover", "edit", 1, 5))?
+    assert results(updated)?.field("contents")?.field("value")?.as_str()? == "fn renamed()"
+}
+
+test "invalidated text vanishes from open-file results until a full snapshot arrives" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("def", "namespace demo\nfn alpha() {}"))?
+    let _ = server.handle(opened("use", "namespace demo\nfn use_it() { alpha() }"))?
+    let lookup = query("definition", "use", 1, 14)
+    let found = server.handle(lookup)?
+    assert results(found)?.decode<Vec<heme.Location>>()?.len() == 1
+    let lost = server.handle(r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///def.blood","version":2},"contentChanges":[{"range":{"start":{"line":50,"character":0},"end":{"line":50,"character":1}},"text":""}]}}"#)?
+    assert diagnostics(lost)?.is_empty()
+    let missing = server.handle(lookup)?
+    results(missing)?.as_null()?
+    let _ = server.handle(r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///def.blood","version":3},"contentChanges":[{"text":"namespace demo\n\nfn alpha() {}"}]}}"#)?
+    let repaired = server.handle(lookup)?
+    assert results(repaired)?.decode<Vec<heme.Location>>()?[0].range.start.line == 2
+}

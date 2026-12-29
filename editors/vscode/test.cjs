@@ -1,0 +1,77 @@
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const vscode = require('vscode')
+
+async function waitFor(check, message) {
+  for (let i = 0; i < 100; i++) {
+    if (await check()) return
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(message)
+}
+
+function position(doc, needle, delta = 0) {
+  const offset = doc.getText().indexOf(needle)
+  assert.notEqual(offset, -1, needle)
+  return doc.positionAt(offset + delta)
+}
+
+exports.run = async function () {
+  const extension = vscode.extensions.getExtension('ameyanagi.heme-blood')
+  assert.ok(extension)
+  const other = await vscode.workspace.openTextDocument({ language: 'plaintext', content: 'fn sample()' })
+  await vscode.window.showTextDocument(other)
+  assert.equal(extension.isActive, false, 'a plain text file must not activate Heme Blood')
+
+  const open = name => vscode.workspace.openTextDocument(path.join(process.env.HEME_BLOOD_FIXTURES, name))
+  const receipt = await open('receipt.blood')
+  assert.equal(receipt.languageId, 'heme-blood')
+  await vscode.window.showTextDocument(receipt, { preview: false })
+  await waitFor(() => extension.isActive, 'opening .blood should activate Heme Blood')
+  const order = await open('order.blood')
+  const editor = await vscode.window.showTextDocument(order, { preview: false })
+  const run = (command, ...args) => vscode.commands.executeCommand('vscode.execute' + command + 'Provider', ...args)
+
+  const call = position(order, 'subtotal(item)', 3)
+  const hovers = await run('Hover', order.uri, call)
+  assert.ok(hovers.some(h => h.contents.some(c => {
+    const text = c.value.replaceAll('&nbsp;', ' ')
+    return text.includes('pub fn subtotal') && text.includes('Compute the line total in yen.')
+  })))
+  for (const [at, name] of [[call, 'subtotal'], [position(order, '= Line', 3), 'Line']]) {
+    const locations = await run('Definition', order.uri, at)
+    assert.equal(locations.length, 1)
+    const [loc] = locations
+    assert.equal((loc.targetUri || loc.uri).toString(), receipt.uri.toString())
+    assert.equal(receipt.getText(loc.targetSelectionRange || loc.range), name)
+  }
+  const refs = await run('Reference', order.uri, call)
+  assert.equal(refs.length, 3, 'declaration and two calls, excluding comments')
+  const symbols = await run('DocumentSymbol', receipt.uri)
+  assert.deepEqual(symbols.map(s => s.name), ['Line', 'subtotal', 'receipt'])
+  assert.equal(receipt.getText(symbols[1].selectionRange), 'subtotal')
+  assert.ok(receipt.getText(symbols[1].range).endsWith('}'))
+  const options = await run('CompletionItem', order.uri, call)
+  const suggestion = options.items.find(item => item.label === 'subtotal' && item.detail?.includes('fn subtotal'))
+  assert.ok(suggestion, 'Heme should offer the open-file declaration')
+  const replaced = suggestion.range?.replacing || suggestion.range
+  assert.equal(order.getText(replaced), 'subtotal')
+
+  const diagnostics = () => vscode.languages.getDiagnostics(order.uri).filter(d => d.source === 'heme-blood')
+  assert.equal(diagnostics().length, 0)
+  const at = order.lineAt(position(order, '🍡').line).range.end
+  try {
+    assert.ok(await editor.edit(edit => edit.insert(at, ' [)')))
+    await waitFor(() => diagnostics().length === 1, 'expected one delimiter mismatch')
+    const [problem] = diagnostics()
+    assert.equal(problem.code, 'mismatch')
+    assert.equal(problem.severity, vscode.DiagnosticSeverity.Error)
+    assert.equal(order.getText(problem.range), ')')
+    assert.equal(problem.range.start.character, at.character + 2, 'UTF-16 position after emoji')
+    assert.ok(await editor.edit(edit => edit.delete(new vscode.Range(at, problem.range.end))))
+    await waitFor(() => diagnostics().length === 0, 'repair should clear the problem')
+  } finally {
+    await vscode.commands.executeCommand('workbench.action.files.revert')
+  }
+  console.log('Heme Blood passed packaged VS Code tests')
+}

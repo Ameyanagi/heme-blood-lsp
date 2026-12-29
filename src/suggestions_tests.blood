@@ -1,0 +1,70 @@
+namespace bloodls
+
+priv fn completion_request(line: u64, character: u64) -> str {
+    query("completion", "use", line, character).replace(r#""includeDeclaration":false"#, r#""triggerKind":1"#)
+}
+
+test "document outline exposes qualified method names with a narrower name selection" {
+    let server = blood_server()
+    let caps = r#"{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true,"symbolKind":{"valueSet":[6,12,23]}}}}"#
+    let start = server.handle(INIT.replace("{}", caps))?
+    let active = results(start)?.field("capabilities")?
+    assert active.field("documentSymbolProvider")?.as_bool()?
+    assert active.field("completionProvider")?.field("triggerCharacters")?.decode<Vec<str>>()?[0] == "."
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("use", "namespace demo\nstruct Pen {}\nfn Pen.make() -> Pen {\n  Pen {}\n}"))?
+    let output = server.handle(query("documentSymbol", "use", 0, 0))?
+    let symbols = results(output)?.decode<Vec<heme.DocumentSymbol>>()?
+    assert symbols.len() == 2
+    assert symbols[0].kind == .Struct
+    assert symbols[1].kind == .Method
+    assert symbols[1].name == "Pen.make"
+    assert symbols[1].selection_range.start == heme.Position { line: 2, character: 7 }
+    assert symbols[1].range.end == heme.Position { line: 4, character: 1 }
+    assert symbols[1].range.contains_range(symbols[1].selection_range)
+    let ctx = server.workspace().context("file:///use.blood").get()?
+    let at = ctx.document.offset_at(symbols[1].selection_range.start).get()?
+    assert ctx.document.text()[at..at + 4] == "make"
+}
+
+test "dot completion respects namespace, private methods and UTF-16 replacement boundaries" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let library = "namespace demo\nstruct Pen {}\npub fn Pen.make() -> Pen { Pen {} }\npriv fn Pen.hidden() {}"
+    let _ = server.handle(opened("lib", library))?
+    let _ = server.handle(opened("use", "namespace demo\n\"🍵\" Pen.mistake\nPen.\n// Pen.\n\"Pen.\""))?
+    let output = server.handle(completion_request(1, 10))?
+    let items = results(output)?.decode<heme.CompletionList>()?
+    assert items.items.len() == 1
+    assert items.items[0].kind == .Method
+    let edit = items.items[0].text_edit.clone().get()?
+    assert edit.new_text == "make"
+    assert edit.range.start == heme.Position { line: 1, character: 9 }
+    assert edit.range.end == heme.Position { line: 1, character: 16 }
+    let dot = completion_request(2, 4).replace(r#""triggerKind":1"#, r#""triggerKind":2,"triggerCharacter":".""#)
+    let triggered = server.handle(dot)?
+    let offered = results(triggered)?.decode<heme.CompletionList>()?
+    assert offered.items.len() == 1
+    let insert = offered.items[0].text_edit.clone().get()?
+    assert insert.range.start == insert.range.end
+    assert insert.new_text == "make"
+    for (line, col) in [(3u64, 7u64), (4u64, 5u64)] {
+        let ignored = server.handle(completion_request(line, col))?
+        results(ignored)?.as_null()?
+    }
+}
+
+test "completion returns unique visible declarations and removes ambiguous labels" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("one", "namespace demo\nfn apple() {}\nfn apricot() {}\nfn banana() {}"))?
+    let _ = server.handle(opened("two", "namespace demo\nfn apple() {}\nnamespace foreign\nfn apply() {}"))?
+    let _ = server.handle(opened("use", "namespace demo\nap"))?
+    let output = server.handle(completion_request(1, 2))?
+    let offered = results(output)?.decode<heme.CompletionList>()?
+    assert offered.items.len() == 1
+    assert offered.items[0].label == "apricot"
+    assert !offered.is_incomplete
+}

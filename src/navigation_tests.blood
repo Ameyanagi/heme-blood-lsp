@@ -1,0 +1,93 @@
+namespace bloodls
+
+priv const INIT: str = r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"capabilities":{}}}"#
+priv const READY: str = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#
+
+priv fn opened(file: str, source: str) -> str {
+    r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///FILE.blood","languageId":"blood","version":1,"text":SOURCE}}}"#
+        .replace("FILE", file).replace("SOURCE", std.json.encode(source))
+}
+
+priv fn query(method: str, file: str, line: u64, character: u64) -> str {
+    let pos = std.json.encode(heme.Position { line, character })
+    r#"{"jsonrpc":"2.0","id":11,"method":"textDocument/METHOD","params":{"textDocument":{"uri":"file:///FILE.blood"},"position":POS,"context":{"includeDeclaration":false}}}"#
+        .replace("METHOD", method).replace("FILE", file).replace("POS", pos)
+}
+
+priv fn results(output: Vec<std.bytes.Bytes>) -> std.json.Cursor from { output } fails { std.json.Bad } {
+    std.json.Cursor.new(output[0]).field("result")?
+}
+
+test "cross-file definitions use precise ranges and hover includes plain documentation" {
+    let server = blood_server()
+    let init = server.handle(INIT)?
+    let caps = results(init)?.field("capabilities")?
+    assert caps.field("definitionProvider")?.as_bool()?
+    assert caps.field("hoverProvider")?.as_bool()?
+    assert caps.field("referencesProvider")?.as_bool()?
+    assert caps.field("textDocumentSync")?.field("change")?.as_i64()? == 2
+    assert server.handle(READY)?.is_empty()
+    let _ = server.handle(opened("a", "namespace demo\n/// Double the argument.\npub fn twice(x: u64) -> u64 { x * 2 }"))?
+    let _ = server.handle(opened("b", "namespace demo\nfn run() { twice(3) } // twice()\nlet t = \"twice()\""))?
+    let reply = server.handle(query("hover", "b", 1, 12))?
+    let hover = results(reply)?
+    assert hover.field("contents")?.field("kind")?.as_str()? == "plaintext"
+    assert hover.field("contents")?.field("value")?.as_str()? == "pub fn twice(x: u64) -> u64\n\nDouble the argument."
+    let range = hover.field("range")?.decode<heme.Range>()?
+    assert range.start.character == 11
+    assert range.end.character == 16
+    let def = server.handle(query("definition", "b", 1, 15))?
+    let locations = results(def)?.decode<Vec<heme.Location>>()?
+    assert locations.len() == 1
+    assert locations[0].uri == "file:///a.blood"
+    assert locations[0].range.start == heme.Position { line: 2, character: 7 }
+    assert locations[0].range.end == heme.Position { line: 2, character: 12 }
+    let commented = server.handle(query("definition", "b", 1, 25))?
+    results(commented)?.as_null()?
+    let quoted = server.handle(query("hover", "b", 2, 10))?
+    results(quoted)?.as_null()?
+    let request = query("references", "a", 2, 7)
+    let without = server.handle(request)?
+    let refs = results(without)?.decode<Vec<heme.Location>>()?
+    assert refs.len() == 1
+    assert refs[0].uri == "file:///b.blood"
+    assert refs[0].range == range
+    let with = server.handle(request.replace("false", "true"))?
+    assert results(with)?.decode<Vec<heme.Location>>()?.len() == 2
+}
+
+test "explicit paths distinguish namespaces and methods from unrelated members" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let library = "namespace shop.cart\npub struct Line {}\npub fn Line.new() -> Line { Line {} }\npriv fn hidden() {}"
+    let _ = server.handle(opened("cart", library))?
+    let calls = "namespace ui\nfn run() {\nshop.cart.Line.new()\nLine.new()\nx.new()\nshop.cart.hidden()\n}"
+    let _ = server.handle(opened("ui", calls))?
+    let item = server.handle(query("definition", "ui", 2, 10))?
+    let line = results(item)?.decode<Vec<heme.Location>>()?
+    assert line[0].range.start == heme.Position { line: 1, character: 11 }
+    let method = server.handle(query("definition", "ui", 2, 16))?
+    let new_method = results(method)?.decode<Vec<heme.Location>>()?
+    assert new_method[0].range.start == heme.Position { line: 2, character: 12 }
+    for (row, col) in [(3u64, 6u64), (4u64, 2u64), (5u64, 11u64)] {
+        let missing = server.handle(query("definition", "ui", row, col))?
+        results(missing)?.as_null()?
+    }
+}
+
+test "ambiguity is silent and closing a conflicting file restores navigation" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("one", "namespace demo\nfn same() {}"))?
+    let _ = server.handle(opened("two", "namespace demo\nfn same() {}"))?
+    let _ = server.handle(opened("call", "namespace demo\nfn test_call() { same() }"))?
+    for method in ["definition", "hover", "references"] {
+        let answer = server.handle(query(method, "call", 1, 18))?
+        results(answer)?.as_null()?
+    }
+    let _ = server.handle(r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///two.blood"}}}"#)?
+    let unique_result = server.handle(query("definition", "call", 1, 18))?
+    assert results(unique_result)?.decode<Vec<heme.Location>>()?[0].uri == "file:///one.blood"
+}

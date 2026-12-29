@@ -1,0 +1,144 @@
+namespace bloodls
+
+priv struct Candidate {
+    uri: str
+    item: Item
+    module: str
+    receiver: str
+}
+
+priv fn candidates(files: Files, docs: heme.Documents, name: str) -> Vec<Candidate> {
+    let choices: Vec<Candidate> = []
+    for uri in docs.uris() {
+        let .Some(doc) = docs.get(uri) else { continue }
+        let .Some(index) = files.open.get_view(uri) else { continue }
+        for item in index.items {
+            if spelling(doc.text(), index.tokens[item.name]) != name { continue }
+            if choices.len() == 64 { return [] }
+            choices.push(Candidate {
+                uri: uri.clone(), item
+                module: namespace_at(index, item.name).to_owned()
+                receiver: owner(doc.text(), index, item).to_owned()
+            })
+        }
+    }
+    choices
+}
+
+// Match bare names in one namespace and explicit paths such as net.open
+// or net.Socket.open. Never infer the type of an arbitrary expression.
+priv fn qualifier(text: str, tokens: [Token], word: u64) -> Option<view str> from { text } {
+    if word == 0 || spelling(text, tokens[word - 1]) != "." { return .Some("") }
+    let start = word
+    while start > 0 && spelling(text, tokens[start - 1]) == "." {
+        if start < 2 || !tokens[start - 2].word || word - start >= 64 { return .None }
+        start -= 2
+    }
+    .Some(text[tokens[start].start..tokens[word - 2].end])
+}
+
+@derive(Copy)
+priv struct Site { uri: view str, module: view str, path: view str }
+
+priv fn visible(site: Site, uri: str, module: str, receiver: str, item: Item) -> bool {
+    if item.hidden && item.kind is .Method && uri != site.uri { return false }
+    if module == site.module && site.path == receiver {
+        return !module.is_empty() || uri == site.uri
+    }
+    if module.is_empty() || item.hidden { return false }
+    if receiver.is_empty() { return site.path == module }
+    site.path.len() == module.len() + 1 + receiver.len() && site.path.starts_with(module) &&
+        site.path.byte(module.len()) == '.' && site.path.ends_with(receiver)
+}
+
+priv fn unique(choices: [Candidate], doc: heme.Document, index: Index, word: u64) -> Option<u64> {
+    let text = doc.text()
+    let path = qualifier(text, index.tokens, word)?
+    let site = Site { uri: doc.uri(), module: namespace_at(index, word), path }
+    let next: view str = if word + 1 < index.tokens.len() { spelling(text, index.tokens[word + 1]) } else { "" }
+    let found: Option<u64> = .None
+    for i in 0..choices.len() {
+        let choice = choices[i]
+        if !visible(site, choice.uri, choice.module, choice.receiver, choice.item) { continue }
+        if (choice.item.kind is .Function || choice.item.kind is .Method) && next != "(" && next != "<" {
+            continue
+        }
+        if found.is_some() { return .None }
+        found = .Some(i)
+    }
+    found
+}
+
+priv struct Resolution {
+    range: heme.Range
+    name: str
+    choices: Vec<Candidate>
+    chosen: u64
+}
+
+priv fn resolve(files: Files, ctx: heme.Context, pos: heme.Position) -> Option<Resolution> {
+    let doc = ctx.document
+    let index = files.open.get_view(doc.uri())?
+    let word = word_at(index, doc.offset_at(pos)?, false)?
+    let token = index.tokens[word]
+    let name = spelling(doc.text(), token).to_owned()
+    let choices = candidates(files, ctx.workspace.documents, name)
+    let chosen = unique(choices, doc, index, word)?
+    .Some(Resolution { range: doc.range(token.start, token.end)?, name, choices, chosen })
+}
+
+priv fn hover(mut files: Files, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
+    let .Some(hit) = resolve(files, ctx, pos) else { return .Empty }
+    let choice = hit.choices[hit.chosen]
+    let .Some(doc) = ctx.workspace.documents.get(choice.uri) else { return .Empty }
+    let text = signature(doc.text(), choice.item)
+    if doc.position_at(choice.item.start) is .Some(start) {
+        let first = start.line
+        while first > 0 && start.line - first < 12 {
+            let .Some(line) = doc.line(first - 1) else { break }
+            if line.len() > 512 || !line.trim_view().starts_with("///") { break }
+            first -= 1
+        }
+        if first < start.line { text.push("\n") }
+        for number in first..start.line {
+            let .Some(line) = doc.line(number) else { continue }
+            text.push("\n")
+            text.push(line.trim_view()[3..].trim_view())
+        }
+    }
+    .Value(heme.Hover { text, range: .Some(hit.range) })
+}
+
+priv fn definition(mut files: Files, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
+    let .Some(hit) = resolve(files, ctx, pos) else { return .Empty }
+    let choice = hit.choices[hit.chosen]
+    let .Some(doc) = ctx.workspace.documents.get(choice.uri) else { return .Empty }
+    let .Some(index) = files.open.get_view(choice.uri) else { return .Empty }
+    let token = index.tokens[choice.item.name]
+    let .Some(range) = doc.range(token.start, token.end) else { return .Empty }
+    .Value([heme.Location { uri: choice.uri.clone(), range }])
+}
+
+priv fn references(mut files: Files, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
+    let .Some(hit) = resolve(files, ctx, pos) else { return .Empty }
+    let choice = hit.choices[hit.chosen]
+    let found: Vec<heme.Location> = []
+    let docs = ctx.workspace.documents
+    for uri in docs.uris() {
+        let .Some(doc) = docs.get(uri) else { continue }
+        let .Some(index) = files.open.get_view(uri) else { continue }
+        for i in 0..index.tokens.len() {
+            let token = index.tokens[i]
+            if !token.word || spelling(doc.text(), token) != hit.name { continue }
+            if !include && uri == choice.uri && i == choice.item.name { continue }
+            if unique(hit.choices, doc, index, i) != .Some(hit.chosen) { continue }
+            if found.len() >= 4096 {
+                return .Error { code: heme.REQUEST_FAILED, message: "More than 4096 references in open files" }
+            }
+            if doc.range(token.start, token.end) is .Some(range) {
+                found.push(heme.Location { uri: uri.clone(), range })
+            }
+        }
+    }
+    .Value(move found)
+}

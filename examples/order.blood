@@ -1,0 +1,7 @@
+namespace bloodls.example
+
+/// Open receipt.blood alongside this file to navigate to Line and subtotal.
+pub fn order() -> u64 {
+    let item = Line { label: "🍡 団子", price: 180, quantity: 3 }
+    subtotal(item)
+}

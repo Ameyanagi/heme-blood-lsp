@@ -1,0 +1,119 @@
+# Heme Blood
+
+A small language server written in Blood for editing Blood source. It uses
+[Heme](https://github.com/Ameyanagi/heme-lsp) for the Language Server Protocol
+and keeps a lexical index of open files. The native server only requests
+standard I/O. It never reads the project tree, runs workspace code, or
+starts the compiler's own language server.
+
+## Try it in VS Code
+
+Use Blood 0.0.26, Clang 16 or newer, Git, Node.js 24 with npm, Bash and
+desktop VS Code. These commands build a VSIX for the host platform. Linux
+x86-64 is the tested target.
+
+```sh
+scripts/package.sh
+code --install-extension "$PWD/dist/heme-blood.vsix"
+code "$PWD/examples/receipt.blood" "$PWD/examples/order.blood"
+```
+
+Keep **both files open** and check that the language picker says **Heme
+Blood**. The client only attaches to local `.blood` files in that mode.
+If another extension owns the file association, select Heme Blood in the
+picker or use the development host below.
+
+1. In `order.blood`, hover over `subtotal(item)` to see the signature and
+   documentation. Press F12 on `subtotal` or `Line` to jump to the declaration.
+2. Run **Find All References** on `subtotal`. The two calls and declaration
+   should appear. The example in the comment stays out of the results.
+3. Open **Outline** in `receipt.blood`. In `order.blood`, place the cursor
+   after `sub` in `subtotal` and request completion with Ctrl+Space.
+4. Append ` [)` to the line containing 🍡. The closing `)` gets an error.
+   Undo the edit and the problem clears.
+
+To try the built extension without installing it, run this after packaging.
+
+```sh
+code --disable-extensions --extensionDevelopmentPath="$PWD/editors/vscode" \
+  "$PWD/examples/receipt.blood" "$PWD/examples/order.blood"
+```
+
+## Build just the stdio server
+
+```sh
+scripts/fetch.sh
+blood build --frozen --release bloodls.main -o heme-blood-lsp
+```
+
+Configure your editor to start the resulting executable with no arguments
+for Blood files. It speaks LSP over stdin and stdout. The lockfile pins
+Heme and its JSON-RPC dependency. The fetch script verifies the lockfile
+while creating Blood's local package receipt.
+
+## Scope
+
+| Feature | Behavior |
+| --- | --- |
+| Outline | Top-level functions, `T.f` methods, structs, enums, traits, type aliases, constants and services |
+| Hover | Declaration header and up to 12 immediately preceding `///` documentation lines |
+| Definition and references | Unique matches across open files, respecting namespace sections, explicit paths and file-private methods |
+| Completion | Visible declarations matching an identifier prefix, plus explicit paths such as `Line.`. The edit replaces the whole identifier. |
+| Diagnostics | Unmatched or mismatched `()`, `[]`, `{}` and unclosed literals, with negotiated UTF-8, UTF-16 or UTF-32 coordinates |
+
+The scanner follows [Blood's language guide](https://github.com/anomalyco/blood/blob/v0.0.26/docs/guide/language.md)
+and [literal forms](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/syntax/parse/string/scan.blood).
+It skips comments and treats entire literals, including interpolation
+expressions, as opaque. Heme applies incremental edits in order. The service
+rebuilds the affected index from the committed snapshot and drops it on
+close or loss of synchronization.
+
+This is a lexical approximation. It recognizes calls by a following
+`(` or `<`, so passing a function as a value may produce no result. It
+doesn't infer receivers for `some_variable.f()`, resolve locals or generic
+parameters, expand macros, or distinguish two packages using the same
+namespace. Shadowing can cause incorrect matches. Multiple visible
+declarations with the same name are omitted from navigation and suggestions.
+Use `blood check` separately for full syntax and type checking.
+
+The service limits each snapshot to 262,144 tokens and 64 diagnostics,
+and interpolation to 64 nested levels. It offers up to 128 completions.
+A lookup with more than 64 declarations of one spelling yields no match.
+Outline and references reject results over 4,096 entries.
+
+## Verify
+
+```sh
+scripts/fetch.sh
+blood check --frozen
+blood test --frozen --engine native
+blood test --frozen --engine vm
+blood test --frozen --engine vm --tag property --fuzz 256
+blood lint --frozen
+scripts/package.sh
+scripts/test-vscode.sh
+```
+
+The Linux integration test needs `unzip`, `timeout`, and either an X display
+or `xvfb-run`. Set `VSCODE_BIN` if `code` is outside PATH. It unpacks the
+VSIX into a temporary profile, opens copies of the examples in the actual
+VS Code extension host and exercises every provider. The package script
+uses `npm ci` with the checked-in client lockfile.
+
+## Heme feedback
+
+The shared document removal callback lets this client discard stale
+indexes on close and on failed edits. Two further API improvements would
+simplify clients like this one.
+
+- Expose a Heme-owned error for `Server.handle`. A downstream helper that
+  names the current `jsonrpc.Error` in its `fails` clause requires a direct
+  dependency on the transport package.
+- Offer ordered conversion of many byte spans to ranges. Outline and
+  references currently convert each endpoint independently. On long
+  Unicode lines that repeats the same prefix scan.
+
+The VS Code client includes the
+[Blood 0.0.26 TextMate grammar](https://github.com/anomalyco/blood/tree/v0.0.26/editors/textmate)
+under its [MIT license](editors/vscode/syntaxes/LICENSE). Its scope name is
+`source.heme-blood` to isolate the language mode.

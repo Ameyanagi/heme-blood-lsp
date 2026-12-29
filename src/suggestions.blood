@@ -1,0 +1,90 @@
+namespace bloodls
+
+priv fn kinds(kind: Kind) -> (heme.SymbolKind, heme.CompletionKind) {
+    match kind {
+        .Function => (.Function, .Function),
+        .Method => (.Method, .Method),
+        .Struct => (.Struct, .Struct),
+        .Enum => (.Enum, .Enum),
+        .Trait | .Service => (.Interface, .Interface),
+        .Alias => (.Class, .Class),
+        .Constant => (.Constant, .Constant),
+    }
+}
+
+priv fn outline(mut files: Files, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
+    let doc = ctx.document
+    let .Some(index) = files.open.get_view(doc.uri()) else { return .Empty }
+    let symbols: Vec<heme.DocumentSymbol> = []
+    for item in index.items {
+        if symbols.len() == 4096 {
+            return .Error { code: heme.REQUEST_FAILED, message: "More than 4096 document symbols" }
+        }
+        let token = index.tokens[item.name]
+        let .Some(range) = doc.range(item.start, item.end) else { continue }
+        let .Some(selection_range) = doc.range(token.start, token.end) else { continue }
+        let (kind, _) = kinds(item.kind)
+        let first = if item.kind is .Method { index.tokens[item.name - 2].start } else { token.start }
+        let name = doc.text()[first..token.end].clone()
+        symbols.push(heme.DocumentSymbol {
+            name, kind, range, selection_range, detail: .Some(signature(doc.text(), item))
+        })
+    }
+    .Value(move symbols)
+}
+
+// Replace the whole token even when the cursor is in its middle. A dot
+// with no following word takes a zero-length insertion at the cursor.
+priv fn prompt(text: str, index: Index, offset: u64) -> Option<(u64, u64, u64)> {
+    if word_at(index, offset, true) is .Some(word) {
+        let token = index.tokens[word]
+        if offset > token.start || (word > 0 && spelling(text, index.tokens[word - 1]) == ".") {
+            return .Some((word, token.start, token.end))
+        }
+    }
+    let after = std.slice.partition_point(index.tokens, |token| { token.end <= offset })
+    if after == 0 { return .None }
+    let before = index.tokens[after - 1]
+    if before.end != offset || spelling(text, before) != "." { return .None }
+    .Some((after, offset, offset))
+}
+
+priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
+    _trigger: heme.CompletionTrigger) -> heme.Answer<heme.CompletionList> {
+    let doc = ctx.document
+    let .Some(index) = files.open.get_view(doc.uri()) else { return .Empty }
+    let .Some(offset) = doc.offset_at(pos) else { return .Empty }
+    let .Some((word, start, end)) = prompt(doc.text(), index, offset) else { return .Empty }
+    let .Some(path) = qualifier(doc.text(), index.tokens, word) else { return .Empty }
+    let .Some(range) = doc.range(start, end) else { return .Empty }
+    let site = Site { uri: doc.uri(), module: namespace_at(index, word), path }
+    let prefix = doc.text()[start..offset]
+    let items: Vec<heme.CompletionItem> = []
+    let seen = Set.new<str>()
+    let duplicates = Set.new<str>()
+    let more = false
+    let docs = ctx.workspace.documents
+    for uri in docs.uris() {
+        let .Some(source) = docs.get(uri) else { continue }
+        let .Some(other) = files.open.get_view(uri) else { continue }
+        for item in other.items {
+            let name = spelling(source.text(), other.tokens[item.name])
+            if !name.starts_with(prefix) { continue }
+            let receiver = owner(source.text(), other, item)
+            if !visible(site, uri, namespace_at(other, item.name), receiver, item) { continue }
+            if seen.contains(name) {
+                let _ = duplicates.insert(name.to_owned())
+                continue
+            }
+            if items.len() >= 128 { more = true; continue }
+            let _ = seen.insert(name.to_owned())
+            let (_, kind) = kinds(item.kind)
+            items.push(heme.CompletionItem {
+                label: name.to_owned(), kind, detail: .Some(signature(source.text(), item))
+                text_edit: .Some(heme.TextEdit { range, new_text: name.to_owned() })
+            })
+        }
+    }
+    items.retain(|item| { !duplicates.contains(item.label) })
+    .Value(heme.CompletionList { items, is_incomplete: more })
+}

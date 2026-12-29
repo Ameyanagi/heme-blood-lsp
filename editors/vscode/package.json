@@ -1,0 +1,33 @@
+{
+  "name": "heme-blood",
+  "displayName": "Heme Blood",
+  "description": "Blood signatures, navigation, outline, completion and structural diagnostics for open .blood files.",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "ameyanagi",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ameyanagi/heme-blood-lsp.git"
+  },
+  "engines": { "vscode": "^1.91.0" },
+  "main": "./extension.cjs",
+  "contributes": {
+    "languages": [
+      {
+        "id": "heme-blood",
+        "aliases": ["Heme Blood"],
+        "extensions": [".blood"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "heme-blood",
+        "scopeName": "source.heme-blood",
+        "path": "./syntaxes/blood.tmLanguage.json"
+      }
+    ]
+  },
+  "dependencies": { "vscode-languageclient": "12.0.0" },
+  "devDependencies": { "@vscode/vsce": "4.1.1" }
+}

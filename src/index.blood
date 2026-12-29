@@ -1,0 +1,132 @@
+namespace bloodls
+
+@derive(Copy, Eq)
+priv enum Kind { Function, Method, Struct, Enum, Trait, Alias, Constant, Service }
+
+@derive(Copy)
+priv struct Item {
+    kind: Kind
+    name: u64
+    start: u64
+    signature_end: u64
+    end: u64
+    hidden: bool
+}
+
+priv struct Section { first: u64, name: str }
+
+priv struct Index {
+    tokens: Vec<Token>
+    sections: Vec<Section> = []
+    items: Vec<Item> = []
+}
+
+priv fn kind_of(keyword: str) -> Option<Kind> {
+    match keyword {
+        "fn" => .Some(.Function),
+        "struct" => .Some(.Struct),
+        "enum" => .Some(.Enum),
+        "trait" => .Some(.Trait),
+        "type" => .Some(.Alias),
+        "const" => .Some(.Constant),
+        "service" => .Some(.Service),
+        _ => .None,
+    }
+}
+
+priv fn namespace_at(index: Index, token: u64) -> view str from { index } {
+    let after = std.slice.partition_point(index.sections, |section| { section.first <= token })
+    if after == 0 { return "" }
+    index.sections[after - 1].name
+}
+
+priv fn word_at(index: Index, offset: u64, include_end: bool) -> Option<u64> {
+    let after = std.slice.partition_point(index.tokens, |token| { token.start <= offset })
+    if after == 0 { return .None }
+    let i = after - 1
+    if include_end && i > 0 && index.tokens[i].start == offset && !index.tokens[i].word { i -= 1 }
+    let token = index.tokens[i]
+    if token.word && (offset < token.end || (include_end && offset == token.end)) { .Some(i) }
+    else { .None }
+}
+
+// An ordinary body starts with a top-level brace. Signature clauses also
+// use braces, so skip their matched groups while looking for the body.
+priv fn extent(text: str, tokens: [Token], name: u64, kind: Kind) -> (u64, u64) {
+    let last = tokens[name].end
+    let i = name + 1
+    while i < tokens.len() {
+        let current = tokens[i]
+        let part = spelling(text, current)
+        if current.depth == 0 {
+            if part == ";" || part == "@" || part == "namespace" || part == "pub" || part == "priv" ||
+                (kind_of(part).is_some() && !(part == "fn" && i + 1 < tokens.len() && !tokens[i + 1].word)) {
+                break
+            }
+            if kind is .Constant || kind is .Alias {
+                let gap = text[last..current.start]
+                if gap.contains("\n") || gap.contains("\r") { break }
+                if kind is .Constant && part == "=" { break }
+            } else if part == "{" {
+                let before = spelling(text, tokens[i - 1])
+                if before != "needs" && before != "fails" && before != "from" && before != "ensures" {
+                    let end = if current.mate > 0 { tokens[current.mate].end } else { current.end }
+                    return (last, end)
+                }
+            }
+        }
+        if current.mate > 0 { i = current.mate }
+        last = tokens[i].end
+        i += 1
+    }
+    (last, last)
+}
+
+priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -> Index {
+    let text = doc.text()
+    let tokens = scan(doc, mut diagnostics)
+    let sections: Vec<Section> = []
+    let items: Vec<Item> = []
+    for i in 0..tokens.len() {
+        let word = tokens[i]
+        if word.depth != 0 || !word.word || i + 1 == tokens.len() || !tokens[i + 1].word { continue }
+        let keyword = spelling(text, word)
+        let name = i + 1
+        if keyword == "namespace" {
+            let path = spelling(text, tokens[name]).to_owned()
+            while name + 2 < tokens.len() && spelling(text, tokens[name + 1]) == "." && tokens[name + 2].word {
+                name += 2
+                path.push(".")
+                path.push(spelling(text, tokens[name]))
+            }
+            sections.push(Section { first: i, name: move path })
+            continue
+        }
+        let .Some(kind) = kind_of(keyword) else { continue }
+        if kind is .Function && name + 2 < tokens.len() &&
+            spelling(text, tokens[name + 1]) == "." && tokens[name + 2].word {
+            name += 2
+            kind = .Method
+        }
+        let first = i
+        if first > 0 && spelling(text, tokens[first - 1]) == "linear" { first -= 1 }
+        let hidden = first > 0 && spelling(text, tokens[first - 1]) == "priv"
+        if hidden || (first > 0 && spelling(text, tokens[first - 1]) == "pub") { first -= 1 }
+        let (signature_end, end) = extent(text, tokens, name, kind)
+        items.push(Item { kind, name, start: tokens[first].start, signature_end, end, hidden })
+    }
+    Index { tokens, sections, items }
+}
+
+priv fn signature(text: str, item: Item) -> str {
+    let end = item.signature_end
+    if end - item.start <= 1024 { return text[item.start..end].clone() }
+    end = item.start + 1024
+    while !text.is_char_boundary(end) { end -= 1 }
+    let head = text[item.start..end]
+    "$head…"
+}
+
+priv fn owner(text: str, index: Index, item: Item) -> view str from { text } {
+    if item.kind is .Method { spelling(text, index.tokens[item.name - 2]) } else { "" }
+}

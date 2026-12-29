@@ -1,0 +1,58 @@
+name: Heme Blood
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BLOOD_NO_VERDICT_CACHE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+        with:
+          cache: 'false'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Check the Blood package and test in both engines
+        run: |
+          shellcheck scripts/*.sh
+          scripts/fetch.sh
+          blood check --frozen
+          blood lint --frozen
+          blood test --frozen --engine native
+          blood test --frozen --engine vm
+          blood test --frozen --engine vm --tag property --fuzz 256
+          blood test --frozen --asan
+      - run: scripts/package.sh
+      - name: Install pinned VS Code on the isolated Linux runner
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+            --location --retry 3 --max-time 240 --output vscode.tar.gz \
+            https://update.code.visualstudio.com/1.151.1/linux-x64/stable
+          echo 'c1deb877948ed2fc6245ed022871e965c75111387ca7a379006008d5386e8255  vscode.tar.gz' | sha256sum --check
+          mkdir vscode
+          tar --strip-components=1 -xzf vscode.tar.gz -C vscode
+          sudo chown root:root vscode/chrome-sandbox
+          sudo chmod 4755 vscode/chrome-sandbox
+          echo "VSCODE_BIN=$PWD/vscode/code" >> "$GITHUB_ENV"
+      - name: Exercise the packaged extension in a fresh VS Code profile
+        run: env -u DISPLAY scripts/test-vscode.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: heme-blood-linux-x64
+          path: dist/heme-blood.vsix
+          if-no-files-found: error

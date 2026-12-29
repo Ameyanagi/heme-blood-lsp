@@ -1,0 +1,42 @@
+namespace bloodls
+
+test "top level declarations include multiline signatures and work across namespaces" {
+    let text = r#"namespace shop.cart
+pub struct Line { count: u64 }
+pub enum Size { Small, Large }
+pub trait Cost { fn amount(line: Line) -> u64; }
+pub fn Line.make(
+    n: u64
+) -> Line needs { demo.Log } fails { demo.Bad } { Line { count: n } }
+priv fn run() { let name = "fn fake()" }
+namespace shop.tax
+pub type Percent = u64 where self <= 100
+pub const TAX: u64 = 5
+pub fn r#test() {}
+"#
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(text), mut d)
+    assert d.is_empty()
+    assert index.items.len() == 8
+    let make = index.items[3]
+    assert make.kind == .Method
+    assert namespace_at(index, make.name) == "shop.cart"
+    assert owner(text, index, make) == "Line"
+    assert signature(text, make) == "pub fn Line.make(\n    n: u64\n) -> Line needs { demo.Log } fails { demo.Bad }"
+    assert text[make.start..make.end].ends_with("Line { count: n } }")
+    assert index.items[4].hidden
+    assert namespace_at(index, index.items[5].name) == "shop.tax"
+    assert signature(text, index.items[5]) == "pub type Percent = u64 where self <= 100"
+    assert signature(text, index.items[6]) == "pub const TAX: u64"
+    assert signature(text, index.items[7]) == "pub fn r#test()"
+}
+
+test "hover selection excludes punctuation and completion includes the name's right edge" {
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample("fn name() {} // name"), mut d)
+    assert word_at(index, 3, false) == .Some(1)
+    assert word_at(index, 6, false) == .Some(1)
+    assert word_at(index, 7, false) == .None
+    assert word_at(index, 7, true) == .Some(1)
+    assert word_at(index, 19, true) == .None
+}

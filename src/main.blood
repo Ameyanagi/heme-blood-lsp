@@ -1,0 +1,37 @@
+namespace bloodls
+
+// Heme owns document text. Keep only an index for each readable snapshot.
+priv struct Files {
+    open: Map<str, Index> = Map.new<str, Index>()
+}
+
+priv fn analyze(mut files: Files, ctx: heme.Context, mut client: heme.Client) {
+    let doc = ctx.document
+    let diagnostics: Vec<heme.Diagnostic> = []
+    let index = build_index(doc, mut diagnostics)
+    files.open.insert(doc.uri().to_owned(), move index)
+    client.publish_diagnostics(doc, move diagnostics)
+}
+
+priv fn removed(mut files: Files, _workspace: heme.Workspace, uri: str, _reason: heme.Removal, mut _client: heme.Client) {
+    let _ = files.open.remove(uri)
+}
+
+priv fn blood_server() -> heme.Server<Files> {
+    let handlers = heme.Handlers<Files> {
+        analyze: .Some(analyze)
+        removed: .Some(removed)
+        hover: .Some(hover)
+        definition: .Some(definition)
+        references: .Some(references)
+        document_symbols: .Some(outline)
+        completion: .Some(complete)
+        completion_triggers: ["."]
+    }
+    heme.Server.with_handlers(move Files {}, move handlers)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let server = blood_server()
+    server.serve_stdio() ?? 1
+}

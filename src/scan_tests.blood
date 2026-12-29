@@ -1,0 +1,97 @@
+namespace bloodls
+
+priv fn sample(source: str) -> heme.Document {
+    heme.Document.new("file:///sample.blood", "blood", 1, source.clone(), .Utf16)
+}
+
+test "shebang comments and literal forms protect delimiters and names" {
+    let text = r####"#! /bin/blood )
+namespace paint
+/// fn ignored(i: u8) ] }
+pub fn real() {
+    // fn ignored() {{{
+    let a = '\''
+    let b = '}'
+    let c = "\"}] fake()"
+    let d = b"${] "
+    let e = c"fn ignore() ]"
+    let f = r##"fn ignore() "# ({[(("##
+    let g = """
+        ( fn ignored() ]
+        """
+    let h = "${if ok { "${fake("]")}" } else { r#")"# }}"
+}
+"####
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(text), mut d)
+    assert d.is_empty()
+    assert index.items.len() == 1
+    assert spelling(text, index.tokens[index.items[0].name]) == "real"
+    for token in index.tokens {
+        if token.word { assert spelling(text, token) != "fake" }
+    }
+}
+
+test "mismatched closing token is one precise diagnostic in every encoding" {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let text = "namespace demo\r\n\"🩸日\" [)"
+        let doc = heme.Document.new("file:///demo.blood", "blood", 1, move text, encoding)
+        let d: Vec<heme.Diagnostic> = []
+        let _ = scan(doc, mut d)
+        assert d.len() == 1
+        assert d[0].code == .Some("mismatch")
+        let expected = encoding.units("\"🩸日\" [")
+        assert d[0].range.start == heme.Position { line: 1, character: expected }
+        assert d[0].range.end == heme.Position { line: 1, character: expected + 1 }
+    }
+}
+
+test "unterminated literals suppress cascading delimiter messages" {
+    for text in ["{ \"", "{ '", "{ r#\"abc\"", "{ b\"\\", "{ \"\"\"\n[]", "{ \"$${f(\"}\")"] {
+        let d: Vec<heme.Diagnostic> = []
+        let _ = scan(sample(text), mut d)
+        assert d.len() == 1
+        assert d[0].code == .Some("literal")
+    }
+}
+
+test "unmatched closers and missing closers have separate codes and bounded output" {
+    let d: Vec<heme.Diagnostic> = []
+    let _ = scan(sample("}("), mut d)
+    assert d.len() == 2
+    assert d[0].code == .Some("unexpected")
+    assert d[1].code == .Some("unclosed")
+    d.clear()
+    let text = ""
+    for _ in 0..200 { text.push("]") }
+    let _ = scan(sample(text), mut d)
+    assert d.len() == 64
+}
+
+@tag("property")
+test "malformed edits keep token, declaration and diagnostic spans in the document" (seed: u64, mut t: std.Tape) {
+    let parts = ["fn ", "struct ", "r#fn", "a", "0", ".", " ", "//", "\r", "\n", "\r\n", "🩸", "猫", "}", "(", "]", "{", "[", ")", "$${", "\"", "\\", "'", "r##\"", "\"##"]
+    let source = "namespace demo\n"
+    for _ in 0..(1 + t.pick(120)) { source.push(parts[t.pick(parts.len())]) }
+    let doc = sample(source)
+    let diagnostics: Vec<heme.Diagnostic> = []
+    let index = build_index(doc, mut diagnostics)
+    let last: u64 = 0
+    for token in index.tokens {
+        assert token.start >= last
+        assert token.end > token.start
+        assert doc.range(token.start, token.end).is_some()
+        last = token.end
+    }
+    for item in index.items {
+        let token = index.tokens[item.name]
+        assert item.start <= token.start && token.end <= item.signature_end
+        assert item.signature_end <= item.end && item.end <= source.len()
+        assert !signature(source, item).is_empty()
+    }
+    for issue in diagnostics {
+        let start = doc.offset_at(issue.range.start).get()?
+        let end = doc.offset_at(issue.range.end).get()?
+        assert start < end && end <= source.len()
+    }
+}
