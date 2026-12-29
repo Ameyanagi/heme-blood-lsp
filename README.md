@@ -106,8 +106,9 @@ scripts/package.sh
 scripts/test-vscode.sh
 ```
 
-The Linux integration test needs `unzip`, `timeout`, and either an X display
-or `xvfb-run`. Set `VSCODE_BIN` if `code` is outside PATH. It loads the VSIX
+The Linux integration test needs `timeout` and either an X display
+or `xvfb-run`. Set `VSCODE_BIN` to the Electron executable or its `bin/code`
+launcher if `code` is outside PATH. It installs the VSIX with the CLI
 as a regular user extension in a fresh profile and opens a temporary copy
 of the examples folder. It checks that the workspace remains untrusted,
 that opening a Blood file activates the client automatically, and that

@@ -185,3 +185,18 @@ test "ordered span conversion keeps the exact symbols and reference positions on
         assert refs[i].uri == doc.uri() && symbol.range.contains_range(refs[i].range)
     }
 }
+
+test "completion skips declaration names but keeps a method receiver" {
+    let s = blood_server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("use", "namespace app\nstruct Line {}\nfn subtotal() {}\nfn Line.new() {}\nfn sub"))?
+    for caret in [(1u64, 9u64), (2, 7), (3, 10), (4, 6)] {
+        let (line, col) = caret
+        let reply = s.handle(completion_request(line, col))?
+        results(reply)?.as_null()?
+    }
+    let reply = s.handle(completion_request(3, 6))?
+    let list = results(reply)?.decode<heme.CompletionList>()?
+    assert list.items.len() == 1 && list.items[0].label == "Line"
+}

@@ -315,3 +315,33 @@ pub fn unrelated() { args() }"#
     let unrelated = server.handle(query("definition", "use", 5, 23))?
     results(unrelated)?.as_null()?
 }
+
+test "patterns refer to their type while bindings and attributes stay out of references" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let source = r#"namespace test
+struct Line { a: u64 }
+enum Status { Paid(u64), Unpaid }
+fn budget(n: u64) -> u64 { n }
+@budget(max_heap_allocs: 0)
+fn check(xs: Vec<Line>, y: Status) {
+    for Line { a } in xs { budget(a) }
+    let Line { a } = xs[0]
+    if let Status.Paid(n) = y { budget(n) }
+    let Line = 5
+}"#
+    let _ = server.handle(opened("use", source))?
+    let lines = server.handle(query("references", "use", 1, 9))?
+    let line_uses = results(lines)?.decode<Vec<heme.Location>>()?
+    assert line_uses.len() == 3
+    assert line_uses[1].range.start.line == 6 && line_uses[2].range.start.line == 7
+    let stat = server.handle(query("definition", "use", 8, 13))?
+    let def = results(stat)?.decode<Vec<heme.Location>>()?
+    assert def.len() == 1 && def[0].range.start.line == 2
+    let attribute = server.handle(query("references", "use", 3, 5))?
+    let calls = results(attribute)?.decode<Vec<heme.Location>>()?
+    assert calls.len() == 2 && calls[0].range.start.line == 6 && calls[1].range.start.line == 8
+    let no_target = server.handle(query("definition", "use", 4, 2))?
+    results(no_target)?.as_null()?
+}

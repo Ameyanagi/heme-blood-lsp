@@ -19,6 +19,7 @@ priv fn removed(mut files: Files, _workspace: heme.Workspace, uri: str, _reason:
 
 priv fn blood_server() -> heme.Server<Files> {
     let handlers = heme.Handlers<Files> {
+        server_info: .Some(heme.ServerInfo { name: "Heme Blood" })
         analyze: .Some(analyze)
         removed: .Some(removed)
         hover: .Some(hover)

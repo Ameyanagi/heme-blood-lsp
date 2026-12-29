@@ -41,6 +41,9 @@ priv fn prompt(text: str, index: Index, offset: u64) -> Option<(u64, u64, u64)> 
     if word_at(index, offset, true) is .Some(word) {
         let token = index.tokens[word]
         if is_label(text, index, word) { return .None }
+        if token.depth == 0 && enclosing_item(index, token.start) is .Some(item) && item.name == word {
+            return .None
+        }
         if offset > token.start || (word > 0 && spelling(text, index.tokens[word - 1]) == ".") {
             return .Some((word, token.start, token.end))
         }
@@ -56,7 +59,7 @@ priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
     _trigger: heme.CompletionTrigger) -> heme.Answer<heme.CompletionList> {
     let doc = ctx.document
     let .Some(index) = files.open.get_view(doc.uri()) else { return .Empty }
-    let .Some(offset) = doc.offset_at(pos) else { return .Empty }
+    let .Some(offset) = ctx.offset_at(pos) else { return .Empty }
     let .Some((word, start, end)) = prompt(doc.text(), index, offset) else { return .Empty }
     let .Some(path) = qualifier(doc.text(), index.tokens, word) else { return .Empty }
     let .Some(range) = doc.range(start, end) else { return .Empty }

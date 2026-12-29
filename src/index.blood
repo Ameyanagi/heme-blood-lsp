@@ -114,11 +114,20 @@ priv fn enclosing_item(index: Index, at: u64) -> Option<Item> {
 // can still contain actual references such as Payload(Node).
 priv fn is_label(text: str, index: Index, word: u64) -> bool {
     let token = index.tokens[word]
+    if word > 0 && spelling(text, index.tokens[word - 1]) == "@" { return true }
     if token.depth == 0 { return false }
     if word + 1 < index.tokens.len() && spelling(text, index.tokens[word + 1]) == ":" { return true }
     if word > 0 {
         let prev = spelling(text, index.tokens[word - 1])
-        if prev == "fn" || prev == "let" || prev == "for" { return true }
+        if prev == "fn" { return true }
+        if prev == "let" || prev == "for" {
+            // Destructuring and qualified variants begin with a type use.
+            if word + 1 == index.tokens.len() { return true }
+            return match spelling(text, index.tokens[word + 1]) {
+                "{" | "." | "(" | "<" => false,
+                _ => true,
+            }
+        }
     }
     if token.depth != 1 { return false }
     let .Some(parent) = enclosing_item(index, token.start) else { return false }

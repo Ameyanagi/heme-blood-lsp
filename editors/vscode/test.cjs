@@ -88,6 +88,10 @@ exports.run = async function () {
     assert.equal(problem.code, 'mismatch')
     assert.equal(problem.severity, vscode.DiagnosticSeverity.Error)
     assert.equal(order.getText(problem.range), ')')
+    assert.equal(problem.relatedInformation?.length, 1)
+    const opener = problem.relatedInformation[0].location
+    assert.equal(opener.uri.toString(), order.uri.toString())
+    assert.equal(order.getText(opener.range), '[')
     assert.equal(problem.range.start.character, at.character + 2, 'UTF-16 position after emoji')
     assert.ok(await editor.edit(edit => edit.delete(new vscode.Range(at, problem.range.end))))
     await waitFor(() => diagnostics().length === 0, 'repair should clear the problem')

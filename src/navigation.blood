@@ -98,7 +98,7 @@ priv fn resolve(files: Files, ctx: heme.Context, pos: heme.Position, include_end
     -> Option<Resolution> from { files, ctx } {
     let doc = ctx.document
     let index = files.open.get_view(doc.uri())?
-    let word = word_at(index, doc.offset_at(pos)?, include_end)?
+    let word = word_at(index, ctx.offset_at(pos)?, include_end)?
     let token = index.tokens[word]
     let name = spelling(doc.text(), token)
     let choices = candidates(files, ctx.workspace.documents, name)
