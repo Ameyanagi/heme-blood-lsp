@@ -134,6 +134,21 @@ priv fn is_label(text: str, index: Index, word: u64) -> bool {
     parent.kind is .Enum && token.start > parent.signature_end
 }
 
+// Context words can be operands in contracts or multiline initializers,
+// even immediately before the next item's keyword. A modifier also has
+// to introduce the right kind of declaration.
+priv fn contextual_start(before: str, after: str) -> bool {
+    match before {
+        "=" | "&" | "|" | "!" | "+" | "-" | "*" | "/" | "%" | "^" | ":" |
+        "requires" | "ensures" | "where" | "if" | "match" => return false,
+        _ => (),
+    }
+    match after {
+        "is" | "requires" | "ensures" | "fn" | "const" | "pub" | "priv" | "test" | "namespace" => false,
+        _ => true,
+    }
+}
+
 // Constants and type aliases can continue across physical lines. Only a
 // subsequent declaration or a semicolon ends their top-level expression.
 priv fn begins_item(text: str, tokens: [Token], i: u64) -> bool {
@@ -142,16 +157,32 @@ priv fn begins_item(text: str, tokens: [Token], i: u64) -> bool {
     let after: view str = if i + 1 < tokens.len() { spelling(text, tokens[i + 1]) } else { "" }
     if part == "@" { return !(before == "=" && after == "intrinsic") }
     if before == "." { return false }
-    // These words can also be names in contracts or initializers, e.g.
-    // requires service is .Ready. Their presence alone is not an item.
-    if part == "type" || part == "service" || part == "trait" {
-        if after == "is" || before == "=" || before == "requires" || before == "where" { return false }
-    }
+    let named = i + 1 < tokens.len() && tokens[i + 1].word
     match part {
-        ";" | "namespace" | "pub" | "priv" | "test" | "impl" => true,
+        ";" | "namespace" | "pub" | "priv" | "test" => true,
         "prop" => after.starts_with("\"") || after.starts_with("r\"") || after.starts_with("r#"),
-        "extern" | "shareable" | "linear" | "layer" | "bundle" => i + 1 < tokens.len() && tokens[i + 1].word,
-        _ => kind_of(part).is_some() && i + 1 < tokens.len() && tokens[i + 1].word,
+        "impl" => (named || after == "<") && contextual_start(before, after),
+        "extern" => after == "service" && contextual_start(before, after),
+        "shareable" => (after == "service" || after == "extern") && contextual_start(before, after),
+        "linear" => (after == "struct" || after == "enum") && contextual_start(before, after),
+        "type" | "trait" | "service" | "layer" | "bundle" => named && contextual_start(before, after),
+        _ => named && kind_of(part).is_some(),
+    }
+}
+
+priv fn modifier(text: str, tokens: [Token], first: u64, word: str) -> bool {
+    first > 0 && spelling(text, tokens[first - 1]) == word && begins_item(text, tokens, first - 1)
+}
+
+// A contract may itself contain blocks, e.g. an if/else or match. Look
+// past the matched group for the continuation, another clause or the real
+// function body. Nothing inside the block has to be parsed or rescanned.
+priv fn continues_contract(text: str, tokens: [Token], brace: Token) -> bool {
+    if brace.mate == 0 || brace.mate + 1 >= tokens.len() { return false }
+    match spelling(text, tokens[brace.mate + 1]) {
+        "else" | "requires" | "ensures" | "{" | "is" | "." | "?" |
+        "=" | "&" | "|" | "!" | "+" | "-" | "*" | "/" | "%" | "^" | "<" | ">" => true,
+        _ => false,
     }
 }
 
@@ -160,6 +191,7 @@ priv fn begins_item(text: str, tokens: [Token], i: u64) -> bool {
 priv fn extent(text: str, tokens: [Token], name: u64, kind: Kind) -> (u64, u64) {
     let last = tokens[name].end
     let header: Option<u64> = .None
+    let contract = false
     let i = name + 1
     while i < tokens.len() {
         let current = tokens[i]
@@ -168,9 +200,14 @@ priv fn extent(text: str, tokens: [Token], name: u64, kind: Kind) -> (u64, u64) 
             if begins_item(text, tokens, i) { break }
             if kind is .Constant || kind is .Alias {
                 if kind is .Constant && part == "=" && header.is_none() { header = .Some(last) }
+            } else if part == "requires" || part == "ensures" {
+                contract = true
             } else if part == "{" {
                 let before = spelling(text, tokens[i - 1])
-                if before != "needs" && before != "fails" && before != "from" && before != "ensures" {
+                let clause = if contract {
+                    before == "ensures" || continues_contract(text, tokens, current)
+                } else { before == "needs" || before == "fails" || before == "from" }
+                if !clause {
                     let end = if current.mate > 0 { tokens[current.mate].end } else { text.len() }
                     return (last, end)
                 }
@@ -213,10 +250,10 @@ priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -
         }
         let first = i
         if kind is .Service {
-            if first > 0 && spelling(text, tokens[first - 1]) == "extern" { first -= 1 }
-            if first > 0 && spelling(text, tokens[first - 1]) == "shareable" { first -= 1 }
+            if modifier(text, tokens, first, "extern") { first -= 1 }
+            if modifier(text, tokens, first, "shareable") { first -= 1 }
         }
-        if first > 0 && spelling(text, tokens[first - 1]) == "linear" { first -= 1 }
+        if modifier(text, tokens, first, "linear") { first -= 1 }
         let hidden = first > 0 && spelling(text, tokens[first - 1]) == "priv"
         if hidden || (first > 0 && spelling(text, tokens[first - 1]) == "pub") { first -= 1 }
         let (signature_end, end) = extent(text, tokens, name, kind)

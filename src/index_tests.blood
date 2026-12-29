@@ -108,3 +108,45 @@ pub fn ordinary() -> u64 { base() }"#
     assert signature(text, index.items[1]) == "priv fn base() -> u64 =\n    @intrinsic(\"base\")"
     assert signature(text, index.items[2]) == "pub fn ordinary() -> u64"
 }
+
+test "contextual operands before another word cannot start or modify a declaration" {
+    for word in ["service", "type", "trait", "linear", "shareable", "extern", "layer", "bundle", "impl"] {
+        let header = "pub fn open(a: bool, $word: bool) -> bool requires a && $word ensures { r => r }"
+        let constant = "pub const A: bool = true && $word"
+        let text = "namespace demo\n$header { true }\npub const $word: bool = true\n$constant\nfn foo() -> bool { A }"
+        let d: Vec<heme.Diagnostic> = []
+        let index = build_index(sample(text), mut d)
+        assert d.is_empty() && index.items.len() == 4
+        assert signature(text, index.items[0]) == header
+        let item = index.items[2]
+        assert text[item.start..item.end] == constant
+        assert signature(text, index.items[3]) == "fn foo() -> bool"
+    }
+    let text = "const A: bool = true && linear\nstruct Point {}\nconst B: bool = true && extern\nservice Read {}"
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(text), mut d)
+    assert index.items.len() == 4
+    assert signature(text, index.items[1]) == "struct Point"
+    assert signature(text, index.items[3]) == "service Read"
+}
+
+test "if and match contract bodies stay in the header and preserve the actual function body" {
+    for condition in [
+        "if x { true } else { false }",
+        "match x { true => true, false => false }",
+        "if x { true } else if !x { false } else { true } requires x",
+        "match x { true => true, _ => false } && x ensures { r => !r.is_empty() }",
+        "if x { true } else { false } ensures { r => true }",
+        "x && from",
+    ] {
+        let header = "pub fn std.os.checked(x: bool) -> Vec<str> requires $condition"
+        let text = "namespace std\n$header { args() }\npub fn std.os.next() {}"
+        let d: Vec<heme.Diagnostic> = []
+        let index = build_index(sample(text), mut d)
+        assert d.is_empty() && index.items.len() == 2
+        let first = index.items[0]
+        assert signature(text, first) == header
+        assert text[first.start..first.end] == "$header { args() }"
+        assert signature(text, index.items[1]) == "pub fn std.os.next()"
+    }
+}

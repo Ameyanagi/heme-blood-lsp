@@ -51,3 +51,14 @@ test "long UTF-8 lines are shortened safely and docs inside attributes stay hidd
     assert result.ends_with("🍵…")
     assert !result.contains("Inner details")
 }
+
+test "documentation skips the UTF-8 BOM and stays with its own declaration" {
+    let text = "\u{feff}/// Count things.\r\npub fn count() -> u64 =\r\n    /// Intrinsic detail.\r\n    @intrinsic(\"base\")\r\n@inline\r\npub fn ordinary() -> u64 { count() }"
+    let doc = sample(text)
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(doc, mut d)
+    assert index.items.len() == 2
+    let first = hover_text(doc, index, index.items[0])
+    assert first.ends_with("\n\nCount things.")
+    assert hover_text(doc, index, index.items[1]) == "pub fn ordinary() -> u64"
+}

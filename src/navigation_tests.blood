@@ -411,3 +411,28 @@ pub const COUNT: u64 = 3
     let refs = results(after)?.decode<Vec<heme.Location>>()?
     assert refs.len() == 1 && refs[0].range.start == heme.Position { line: 2, character: 17 }
 }
+
+test "a qualified function retains its namespace inside a body after a control-flow contract" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", "namespace std.os\npub fn args() -> Vec<str> { [] }"))?
+    let source = r#"namespace std
+pub fn std.os.checked(x: bool) -> Vec<str>
+    requires if x { true } else { false }
+    { args() }
+pub fn std.os.matched(x: bool) -> Vec<str>
+    requires match x { true => true, false => false }
+    { args() }
+fn outside() { args() }"#
+    let _ = server.handle(opened("use", source))?
+    for line in [3u64, 6u64] {
+        let found = server.handle(query("definition", "use", line, 7))?
+        let locations = results(found)?.decode<Vec<heme.Location>>()?
+        assert locations.len() == 1 && locations[0].uri == "file:///lib.blood"
+    }
+    let outside = server.handle(query("definition", "use", 7, 16))?
+    results(outside)?.as_null()?
+    let found = server.handle(query("references", "lib", 1, 8))?
+    assert results(found)?.decode<Vec<heme.Location>>()?.len() == 2
+}
