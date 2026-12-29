@@ -114,20 +114,19 @@ that opening a Blood file activates the client automatically, and that
 every provider works. The package script uses `npm ci` with the checked-in
 client lockfile.
 
-## Heme feedback
+## Using Heme
 
 The shared document removal callback lets this client discard stale
-indexes on close and on failed edits. Two further API improvements would
-simplify clients like this one.
-
-- Expose a Heme-owned error for `Server.handle`. A downstream helper that
-  names the current `jsonrpc.Error` in its `fails` clause requires a direct
-  dependency on the transport package.
-- Offer ordered conversion of many byte spans to ranges. Outline and
-  references currently convert each endpoint independently. On long
-  Unicode lines that repeats the same prefix scan.
+indexes on close and on failed edits. Outline and references use
+`Document.positions()` to convert ordered byte spans without rescanning
+long Unicode lines for every token. In-process tests use `Server.handle`
+directly and require only the public Heme package.
 
 The VS Code client includes the
 [Blood 0.0.26 TextMate grammar](https://github.com/anomalyco/blood/tree/v0.0.26/editors/textmate)
 under its [MIT license](editors/vscode/syntaxes/LICENSE). Its scope name is
 `source.heme-blood` to isolate the language mode.
+
+## License
+
+You may use the original code under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option. The SPDX expression is `MIT OR Apache-2.0`. Third-party components retain their own licenses. See [third-party notices](THIRD-PARTY-NOTICES.md).

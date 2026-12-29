@@ -122,7 +122,7 @@ priv fn definition(mut files: Files, ctx: heme.Context, pos: heme.Position) -> h
     let .Some(index) = files.open.get_view(choice.uri) else { return .Empty }
     let token = index.tokens[choice.item.name]
     let .Some(range) = doc.range(token.start, token.end) else { return .Empty }
-    .Value([heme.Location { uri: choice.uri.to_owned(), range }])
+    .Value([doc.location(range)])
 }
 
 priv fn references(mut files: Files, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
@@ -133,6 +133,7 @@ priv fn references(mut files: Files, ctx: heme.Context, pos: heme.Position, incl
     for uri in docs.uris() {
         let .Some(doc) = docs.get(uri) else { continue }
         let .Some(index) = files.open.get_view(uri) else { continue }
+        let positions = doc.positions()
         for i in 0..index.tokens.len() {
             let token = index.tokens[i]
             if !token.word || spelling(doc.text(), token) != hit.name { continue }
@@ -141,8 +142,8 @@ priv fn references(mut files: Files, ctx: heme.Context, pos: heme.Position, incl
             if found.len() >= 4096 {
                 return .Error { code: heme.REQUEST_FAILED, message: "More than 4096 references in open files" }
             }
-            if doc.range(token.start, token.end) is .Some(range) {
-                found.push(heme.Location { uri: uri.clone(), range })
+            if positions.range(token.start, token.end) is .Some(range) {
+                found.push(doc.location(range))
             }
         }
     }

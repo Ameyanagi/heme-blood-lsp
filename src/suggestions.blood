@@ -16,13 +16,16 @@ priv fn outline(mut files: Files, ctx: heme.Context) -> heme.Answer<Vec<heme.Doc
     let doc = ctx.document
     let .Some(index) = files.open.get_view(doc.uri()) else { return .Empty }
     let symbols: Vec<heme.DocumentSymbol> = []
+    // Selections sit inside declarations. Keep each traversal in byte order.
+    let spans = doc.positions()
+    let selections = doc.positions()
     for item in index.items {
         if symbols.len() == 4096 {
             return .Error { code: heme.REQUEST_FAILED, message: "More than 4096 document symbols" }
         }
         let token = index.tokens[item.name]
-        let .Some(range) = doc.range(item.start, item.end) else { continue }
-        let .Some(selection_range) = doc.range(token.start, token.end) else { continue }
+        let .Some(range) = spans.range(item.start, item.end) else { continue }
+        let .Some(selection_range) = selections.range(token.start, token.end) else { continue }
         let (kind, _) = kinds(item.kind)
         let name = display_name(doc.text(), index, item)
         symbols.push(heme.DocumentSymbol {

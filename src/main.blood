@@ -28,7 +28,7 @@ priv fn blood_server() -> heme.Server<Files> {
         completion: .Some(complete)
         completion_triggers: ["."]
     }
-    heme.Server.with_handlers(move Files {}, move handlers)
+    heme.Server.new(move Files {}, move handlers)
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {

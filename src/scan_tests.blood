@@ -126,3 +126,11 @@ test "unclosed character literals recover at any physical line break" {
         }
     }
 }
+
+test "analysis limits are informational and syntax problems are errors" {
+    let doc = sample("?")
+    let items: Vec<heme.Diagnostic> = []
+    problem(doc, mut items, 0, "token-limit", "Limit reached")
+    problem(doc, mut items, 0, "literal", "Unclosed literal")
+    assert items[0].severity == .Information && items[1].severity == .Error
+}

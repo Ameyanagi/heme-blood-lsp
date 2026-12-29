@@ -4,6 +4,7 @@
   "description": "Blood signatures, navigation, outline, completion and structural diagnostics for open .blood files.",
   "version": "0.1.0",
   "private": true,
+  "license": "(MIT OR Apache-2.0)",
   "publisher": "ameyanagi",
   "repository": {
     "type": "git",

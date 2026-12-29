@@ -119,6 +119,7 @@ priv fn problem(doc: heme.Document, mut out: Vec<heme.Diagnostic>, at: u64, code
     let .Some(range) = doc.range(at, at + 1) else { return }
     out.push(heme.Diagnostic {
         range, message, source: .Some("heme-blood"), code: .Some(code.clone())
+        severity: if code == "token-limit" { .Information } else { .Error }
     })
 }
 

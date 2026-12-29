@@ -157,3 +157,31 @@ test "qualified declaration completion treats siblings as local only inside that
     let unrelated = server.handle(completion_request(5, 4))?
     assert results(unrelated)?.decode<heme.CompletionList>()?.items.is_empty()
 }
+
+test "ordered span conversion keeps the exact symbols and reference positions on a Unicode line" {
+    let s = blood_server()
+    let cap = r#"{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}"#
+    let _ = s.handle(INIT.replace("{}", cap))?
+    let _ = s.handle(READY)?
+    let content = std.bytes.Bytes.new()
+    content.push_str("namespace demo\r\nfn ping() {} ")
+    for i in 0..32 { content.push_str("fn call$i() { \"猫🐈\" ping() } ") }
+    let source = content.to_str()?
+    let _ = s.handle(opened("use", source))?
+    let outline_reply = s.handle(query("documentSymbol", "use", 0, 0))?
+    let symbols = results(outline_reply)?.decode<Vec<heme.DocumentSymbol>>()?
+    let ref_reply = s.handle(query("references", "use", 1, 3))?
+    let refs = results(ref_reply)?.decode<Vec<heme.Location>>()?
+    let doc = s.documents().get("file:///use.blood").get()?
+    assert symbols.len() == 33 && refs.len() == 32
+    for i in 0..32 {
+        let symbol = symbols[i + 1]
+        let start = doc.offset_at(symbol.selection_range.start).get()?
+        let end = doc.offset_at(symbol.selection_range.end).get()?
+        assert source[start..end] == "call$i"
+        let a = doc.offset_at(refs[i].range.start).get()?
+        let b = doc.offset_at(refs[i].range.end).get()?
+        assert source[a..b] == "ping"
+        assert refs[i].uri == doc.uri() && symbol.range.contains_range(refs[i].range)
+    }
+}
