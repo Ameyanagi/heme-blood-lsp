@@ -36,7 +36,8 @@ jobs:
           blood test --frozen --engine vm
           blood test --frozen --engine vm --tag property --fuzz 256
           blood test --frozen --asan
-      - run: scripts/package.sh
+      - name: Verify the VSIX excludes local drafts
+        run: scripts/test-package.sh
       - name: Install pinned VS Code on the isolated Linux runner
         working-directory: ${{ runner.temp }}
         run: |

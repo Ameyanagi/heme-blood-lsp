@@ -224,7 +224,12 @@ same-name bindings, and measure F12 on the final use in the largest case.
 
 The Linux integration test needs `timeout` and either an X display
 or `xvfb-run`. Set `VSCODE_BIN` to the Electron executable or its `bin/code`
-launcher if `code` is outside PATH. The test installs the VSIX with the CLI
+launcher if `code` is outside PATH. To check packaging too, run
+`scripts/test-package.sh` in place of `scripts/package.sh`. It builds with
+a temporary draft in the extension directory and uses `unzip` to verify
+the exact set of first-party files in the archive.
+
+The editor test installs the VSIX with the CLI
 in six fresh profiles in Restricted Mode. It checks the first definition
 request with the two CLI tabs above and verifies that unrelated tabs stay
 out of navigation. It also checks navigation between edited unsaved tabs,
