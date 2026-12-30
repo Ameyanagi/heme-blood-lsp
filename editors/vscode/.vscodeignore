@@ -7,6 +7,7 @@
 !package.nls.ja.json
 !extension.cjs
 !status.cjs
+!tabs.cjs
 !language-configuration.json
 !bin/heme-blood-lsp
 !bin/heme-blood-lsp.exe

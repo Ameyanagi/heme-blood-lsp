@@ -45,6 +45,20 @@ cp examples/receipt.blood "$profile/outside.blood"
 mkdir -p "$HEME_BLOOD_FIXTURES/.private"
 cp examples/receipt.blood "$HEME_BLOOD_FIXTURES/.receipt.blood"
 cp examples/receipt.blood "$HEME_BLOOD_FIXTURES/.private/receipt.blood"
+mkdir -p "$HEME_BLOOD_FIXTURES/nested/.private" "$profile/external" "$HEME_BLOOD_FIXTURES/project"
+cp examples/receipt.blood "$HEME_BLOOD_FIXTURES/nested/.private/receipt.blood"
+cp examples/receipt.blood "$HEME_BLOOD_FIXTURES/nested\\.private\\receipt.blood"
+cp examples/receipt.blood "$profile/external/receipt.blood"
+ln -s "$profile/external" "$HEME_BLOOD_FIXTURES/linked"
+ln -s "$profile/outside.blood" "$HEME_BLOOD_FIXTURES/external-link.blood"
+ln -s receipt.blood "$HEME_BLOOD_FIXTURES/local-link.blood"
+# The command's unsaved pair remains open. Keep the local project distinct
+# so duplicate declarations do not mask whether the saved tab was loaded.
+for sample in order.blood receipt.blood; do
+  sed 's/^namespace bloodls\.example$/namespace saved.project/' "examples/$sample" >"$HEME_BLOOD_FIXTURES/project/$sample"
+done
+cp -R "$HEME_BLOOD_FIXTURES/project" "$profile/other"
+printf '%s\n' '{"folders":[{"path":"examples"},{"path":"other"}]}' >"$profile/both.code-workspace"
 printf '%1048577s' '' >"$HEME_BLOOD_FIXTURES/large.blood"
 for i in {1..8}; do printf 'namespace spare%s\n' "$i" >"$HEME_BLOOD_FIXTURES/spare$i.blood"; done
 printf '%s\n' 'namespace scratch' 'pub fn twice(n: u64) -> u64 { n * 2 }' '[)' >"$HEME_BLOOD_FIXTURES/scratch.txt"
@@ -54,7 +68,7 @@ if [[ -z "${DISPLAY:-}" ]]; then display=(xvfb-run -a); fi
 cat >"$profile/settings.json" <<'JSON'
 {"chat.disableAIFeatures":true,"extensions.autoUpdate":"off","update.mode":"none","telemetry.telemetryLevel":"off"}
 JSON
-for entry in launch tabModes command modes files failure; do
+for entry in launch tabModes guard resumeDraft resumeExample resumeClosed resumeApi projects command modes files failure; do
   root="$profile/$entry"
   mkdir -p "$root/data/User" "$root/extensions"
   settings="$profile/settings.json"
@@ -79,8 +93,22 @@ for entry in launch tabModes command modes files failure; do
     mv "${installed[0]}/bin/heme-blood-lsp" "$root/disabled-server"
   fi
   targets=("$HEME_BLOOD_FIXTURES")
-  if [[ "$entry" == launch || "$entry" == tabModes ]]; then
+  if [[ "$entry" == launch || "$entry" == tabModes || "$entry" == guard ]]; then
     targets+=(--goto "$HEME_BLOOD_FIXTURES/order.blood:10:18" "$HEME_BLOOD_FIXTURES/receipt.blood")
+  fi
+  if [[ "$entry" == guard ]]; then
+    targets+=("$HEME_BLOOD_FIXTURES/nested/.private/receipt.blood" "$HEME_BLOOD_FIXTURES/nested\\.private\\receipt.blood"
+      "$HEME_BLOOD_FIXTURES/local-link.blood" "$HEME_BLOOD_FIXTURES/external-link.blood"
+      "$HEME_BLOOD_FIXTURES/linked/receipt.blood")
+  fi
+  if [[ "$entry" == resume* ]]; then
+    saved="$HEME_BLOOD_FIXTURES"
+    if [[ "$entry" == resumeExample ]]; then saved="$saved/project"; fi
+    targets+=("$HEME_BLOOD_FIXTURES/scratch.txt" "$saved/order.blood" "$saved/receipt.blood")
+  fi
+  if [[ "$entry" == projects ]]; then
+    targets=("$profile/both.code-workspace" --goto "$HEME_BLOOD_FIXTURES/order.blood:10:18"
+      "$HEME_BLOOD_FIXTURES/receipt.blood" "$profile/other/order.blood" "$profile/other/receipt.blood")
   fi
   if [[ "$entry" == tabModes ]]; then
     targets+=("$HEME_BLOOD_FIXTURES/providers.blood" "$HEME_BLOOD_FIXTURES/scratch.txt"
@@ -99,6 +127,7 @@ for entry in launch tabModes command modes files failure; do
     exit 1
   }
   diff -r "$profile/original" "$HEME_BLOOD_FIXTURES"
+  diff -r "$profile/original/project" "$profile/other"
   cmp "$settings" "$root/data/User/settings.json"
   if [[ "$entry" == failure ]]; then
     grep -rEq --include='*Heme Blood*.log' 'ENOENT|create connection to server' "$root/data/logs"

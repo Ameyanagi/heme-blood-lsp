@@ -40,12 +40,17 @@ server stops, choose **Heme Blood** in the **Output** panel to see the
 error. Analysis happens locally and covers only open documents in this
 mode. Keep related files open for navigation.
 
-VS Code can show a tab before it loads the file. When Heme Blood starts
-on a local file, it asks VS Code to load up to eight other `.blood` text
-tabs in the same editor group and workspace folder. It leaves focus and
-language modes alone and never searches the folder. It skips hidden files,
-hidden subfolders and files over 1 MiB. It waits at most 300 ms for the
-batch. If a document is still unloaded, select its tab once to include it.
+VS Code can restore a tab before it loads the file. When you focus a local
+Heme Blood file, the extension can ask VS Code to load other `.blood` text
+tabs already open in the same editor group and workspace folder. This
+also works after starting with an unsaved draft. Focus and language modes
+stay unchanged. The extension never searches the folder.
+
+Automatic loading considers up to eight tabs per editor group and workspace
+folder, with a 300 ms wait per batch. It skips paths with a dot-prefixed
+component below the workspace root, files over 1 MiB and symbolic links,
+including links in the directory path from the root. Select a skipped tab
+yourself to include it.
 
 If [Blood's syntax extension](https://github.com/anomalyco/blood/blob/v0.0.26/editors/textmate/package.json)
 is installed, either mode may own the `.blood` association. Heme uses its
@@ -56,8 +61,9 @@ virtual workspaces are unsupported.
 
 ### Explore the saved examples
 
-Use a separate window so duplicate declarations in unsaved tabs don't
-make navigation ambiguous.
+Close the two unsaved examples first or open a separate window. The saved
+and unsaved copies declare the same names. With both copies open, Heme
+Blood leaves ambiguous jumps unresolved.
 
 ```sh
 code --new-window "$PWD/examples" --goto \
@@ -229,10 +235,11 @@ launcher if `code` is outside PATH. To check packaging too, run
 a temporary draft in the extension directory and uses `unzip` to verify
 the exact set of first-party files in the archive.
 
-The editor test installs the VSIX with the CLI
-in six fresh profiles in Restricted Mode. It checks the first definition
-request with the two CLI tabs above and verifies that unrelated tabs stay
-out of navigation. It also checks navigation between edited unsaved tabs,
+The editor test installs the VSIX with the CLI in fresh Restricted Mode
+profiles. It checks the first definition request from the CLI, after
+opening a draft or example, and when switching workspace folders. It
+checks that hidden, linked or unrelated tabs stay unloaded. Other scenarios
+cover navigation between edited unsaved tabs,
 opting into and out of Heme Blood, English and Japanese status strings,
 all providers and unchanged workspace files.
 The final profile checks startup failure with the bundled server removed

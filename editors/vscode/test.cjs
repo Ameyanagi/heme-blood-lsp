@@ -4,6 +4,9 @@ const path = require('node:path')
 const vscode = require('vscode')
 const fixtures = process.env.HEME_BLOOD_FIXTURES
 const open = name => vscode.workspace.openTextDocument(path.join(fixtures, name))
+const loaded = name => vscode.workspace.textDocuments.find(doc => doc.fileName === path.resolve(fixtures, name))
+const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs)
+  .filter(tab => tab.input instanceof vscode.TabInputText).map(tab => tab.input.uri.fsPath)
 const run = (command, ...args) => vscode.commands.executeCommand('vscode.execute' + command + 'Provider', ...args)
 const problems = doc => vscode.languages.getDiagnostics(doc.uri).filter(d => d.source === 'heme-blood')
 
@@ -190,12 +193,10 @@ async function testModes(extension, plain) {
   }
 }
 
-async function testLaunch(extension, mixed) {
+async function testLaunch(extension, entry) {
   const source = path.join(fixtures, 'order.blood')
   const target = path.join(fixtures, 'receipt.blood')
   const editor = () => vscode.window.activeTextEditor
-  const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs)
-    .filter(tab => tab.input instanceof vscode.TabInputText).map(tab => tab.input.uri.fsPath)
   await waitFor(() => editor()?.document.fileName === source && editor().selection.active.line === 9 &&
     tabs().includes(target) && extension.isActive, 'CLI should select the call with both files in tabs')
   const order = editor().document
@@ -203,11 +204,10 @@ async function testLaunch(extension, mixed) {
   assert.ok(editor().selection.active.isEqual(call))
   // No receipt open/show command, editor switching or provider retries.
   const jump = await run('Definition', order.uri, call)
-  const loaded = name => vscode.workspace.textDocuments.find(doc => doc.fileName === path.resolve(fixtures, name))
   assert.equal(editor().document, order)
   assert.ok(editor().selection.active.isEqual(call))
   assert.equal(loaded('summary.blood'), undefined, 'unopened files should stay unloaded')
-  if (mixed) {
+  if (entry === 'tabModes') {
     assert.deepEqual(jump, [], 'other language modes must not contribute definitions')
     assert.equal(loaded('receipt.blood')?.languageId, 'blood')
     assert.equal(loaded('providers.blood')?.languageId, 'plaintext')
@@ -217,14 +217,90 @@ async function testLaunch(extension, mixed) {
       assert.ok(tabs().includes(path.resolve(fixtures, name)), name)
       assert.equal(loaded(name), undefined, name + ' should remain an unloaded tab')
     }
+    await vscode.window.showTextDocument(loaded('spare1.blood'), { preview: false })
+    await vscode.window.showTextDocument(order, { preview: false })
+    assert.deepEqual(await run('Definition', order.uri, call), [])
+    assert.equal(loaded('spare8.blood'), undefined, 'refocusing must not extend the budget')
     return
+  }
+  if (entry === 'guard') {
+    const protectedPaths = ['nested/.private/receipt.blood', 'nested\\.private\\receipt.blood',
+      'local-link.blood', 'external-link.blood', 'linked/receipt.blood']
+    for (const name of protectedPaths) {
+      assert.ok(tabs().includes(path.resolve(fixtures, name)), name + ' tab missing')
+    }
+    assert.deepEqual(protectedPaths.filter(loaded), [], 'hidden paths and links must stay unloaded')
   }
   assert.equal(jump.length, 1, 'first definition request should find the background tab')
   assert.equal((jump[0].targetUri || jump[0].uri).fsPath, target)
   const receipt = vscode.workspace.textDocuments.find(doc => doc.fileName === target)
   assert.ok(receipt)
   assert.equal(receipt.getText(jump[0].targetSelectionRange || jump[0].range), 'subtotal')
-  assert.deepEqual(tabs().sort(), [source, target].sort())
+  if (entry === 'launch') assert.deepEqual(tabs().sort(), [source, target].sort())
+}
+
+async function testProjects(extension) {
+  const roots = vscode.workspace.workspaceFolders.map(folder => folder.uri.fsPath)
+  assert.deepEqual(roots, [fixtures, path.resolve(fixtures, '../other')])
+  const first = path.join(roots[0], 'order.blood')
+  await waitFor(() => vscode.window.activeTextEditor?.document.fileName === first && extension.isActive,
+    'start in project one')
+  assert.equal(loaded('../other/order.blood'), undefined)
+  assert.equal(loaded('../other/receipt.blood'), undefined)
+  for (const root of [roots[0], roots[1], roots[0], roots[1]]) {
+    const uri = vscode.Uri.file(path.join(root, 'order.blood'))
+    const editor = await vscode.window.showTextDocument(uri, { preview: false })
+    const jump = await run('Definition', uri, position(editor.document, 'subtotal(item)'))
+    assert.equal(jump.length, 1, 'first request after switching to ' + root)
+    assert.equal((jump[0].targetUri || jump[0].uri).fsPath, path.join(root, 'receipt.blood'))
+    assert.equal(vscode.window.activeTextEditor.document, editor.document)
+    assert.equal(loaded('summary.blood'), undefined)
+  }
+}
+
+async function testResume(extension, entry) {
+  const project = entry === 'resumeExample' ? 'project/' : ''
+  const source = project + 'order.blood'
+  const target = project + 'receipt.blood'
+  await waitFor(() => vscode.window.activeTextEditor?.document.fileName === path.join(fixtures, 'scratch.txt') &&
+    tabs().includes(path.join(fixtures, target)), 'start on plaintext with saved project tabs')
+  assert.equal(extension.isActive, false)
+  assert.equal(loaded(source), undefined)
+  assert.equal(loaded(target), undefined)
+  if (entry === 'resumeExample' || entry === 'resumeClosed') {
+    await vscode.commands.executeCommand('heme-blood.openExample')
+    if (entry === 'resumeClosed') {
+      // The saved and bundled samples intentionally declare the same names.
+      const examples = vscode.workspace.textDocuments.filter(doc => doc.isUntitled && doc.languageId === 'heme-blood')
+      assert.equal(examples.length, 2)
+      for (const sample of examples) {
+        await vscode.window.showTextDocument(sample, { preview: false })
+        await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor')
+        await waitFor(() => sample.isClosed, 'close the duplicate unsaved sample')
+      }
+    }
+  } else if (entry === 'resumeDraft') {
+    const draft = await vscode.workspace.openTextDocument({ language: 'heme-blood', content: 'namespace blank' })
+    await vscode.window.showTextDocument(draft, { preview: false })
+  } else {
+    await open(source)
+  }
+  await waitFor(() => extension.isActive, 'activation before showing the saved project')
+  assert.equal(loaded(target), undefined, 'no loading while a draft or plain text has focus')
+  const editor = await vscode.window.showTextDocument(vscode.Uri.file(path.join(fixtures, source)), { preview: false })
+  const jump = await run('Definition', editor.document.uri, position(editor.document, 'subtotal(item)'))
+  assert.equal(jump.length, 1, 'first request after ' + entry)
+  assert.equal((jump[0].targetUri || jump[0].uri).fsPath, path.join(fixtures, target))
+  assert.equal(vscode.window.activeTextEditor.document, editor.document)
+  assert.equal(loaded('summary.blood'), undefined, 'no unopened files')
+  if (entry === 'resumeExample') {
+    const unsaved = vscode.workspace.textDocuments.filter(doc => doc.isUntitled && doc.languageId === 'heme-blood')
+    assert.equal(unsaved.length, 2, 'example tabs are still open')
+  } else if (entry === 'resumeClosed') {
+    await vscode.commands.executeCommand('heme-blood.openExample')
+    assert.deepEqual(await run('Definition', editor.document.uri, position(editor.document, 'subtotal(item)')), [],
+      'reopening the identical examples makes the saved definition ambiguous')
+  }
 }
 
 async function testFiles(extension) {
@@ -393,7 +469,9 @@ exports.run = async function () {
   const associations = () => vscode.workspace.getConfiguration('files').get('associations')
   const original = associations()
   const entry = process.env.HEME_BLOOD_ENTRY
-  if (entry === 'launch' || entry === 'tabModes') await testLaunch(extension, entry === 'tabModes')
+  if (entry === 'launch' || entry === 'tabModes' || entry === 'guard') await testLaunch(extension, entry)
+  else if (entry.startsWith('resume')) await testResume(extension, entry)
+  else if (entry === 'projects') await testProjects(extension)
   else {
     const plain = await open('scratch.txt')
     await vscode.window.showTextDocument(plain, { preview: false })

@@ -20,6 +20,7 @@ extension/package.json
 extension/package.nls.ja.json
 extension/package.nls.json
 extension/status.cjs
+extension/tabs.cjs
 extension/.examples/order.blood
 extension/.examples/receipt.blood
 extension/bin/heme-blood-lsp
