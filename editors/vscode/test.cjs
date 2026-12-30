@@ -1,6 +1,11 @@
 const assert = require('node:assert/strict')
+const { readFile } = require('node:fs/promises')
 const path = require('node:path')
 const vscode = require('vscode')
+const fixtures = process.env.HEME_BLOOD_FIXTURES
+const open = name => vscode.workspace.openTextDocument(path.join(fixtures, name))
+const run = (command, ...args) => vscode.commands.executeCommand('vscode.execute' + command + 'Provider', ...args)
+const problems = doc => vscode.languages.getDiagnostics(doc.uri).filter(d => d.source === 'heme-blood')
 
 async function waitFor(check, message) {
   for (let i = 0; i < 100; i++) {
@@ -16,26 +21,138 @@ function position(doc, needle, delta = 0) {
   return doc.positionAt(offset + delta)
 }
 
-exports.run = async function () {
-  assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, process.env.HEME_BLOOD_FIXTURES)
-  assert.equal(vscode.workspace.isTrusted, false, 'exercise the extension in Restricted Mode')
-  const extension = vscode.extensions.getExtension('ameyanagi.heme-blood')
-  assert.ok(extension)
-  const other = await vscode.workspace.openTextDocument({ language: 'plaintext', content: 'fn sample()' })
-  await vscode.window.showTextDocument(other)
-  assert.equal(extension.isActive, false, 'a plain text file must not activate Heme Blood')
+// The public VS Code API has no language-status enumerator. Feed the
+// installed status binding its actual client event shape and inspect a sink.
+function testStatus(extension) {
+  const { State } = require(require.resolve('vscode-languageclient/node', { paths: [extension.extensionPath] }))
+  const { trackStatus } = require(path.join(extension.extensionPath, 'status.cjs'))
+  const events = new vscode.EventEmitter()
+  const item = {}
+  const binding = trackStatus({ state: State.Stopped, onDidChangeState: events.event }, item)
+  try {
+    assert.equal(item.name, 'Heme Blood')
+    assert.equal(item.text, 'Heme Blood stopped')
+    for (const [newState, text, busy, level] of [
+      [State.Starting, 'Heme Blood starting', true, 'Information'],
+      [State.Running, 'Heme Blood active', false, 'Information'],
+      [State.Stopped, 'Heme Blood stopped', false, 'Warning'],
+      [State.StartFailed, 'Heme Blood stopped', false, 'Warning'],
+    ]) {
+      events.fire({ newState })
+      assert.equal(item.text, text)
+      assert.equal(item.busy, busy)
+      assert.equal(item.severity, vscode.LanguageStatusSeverity[level])
+      assert.match(item.detail, /local lexical analysis of open documents only/i)
+    }
+  } finally {
+    binding.dispose()
+    events.dispose()
+  }
+}
 
-  const open = name => vscode.workspace.openTextDocument(path.join(process.env.HEME_BLOOD_FIXTURES, name))
+async function testCommand(extension) {
+  const command = 'heme-blood.openExample'
+  await Promise.all([vscode.commands.executeCommand(command), vscode.commands.executeCommand(command)])
+  await waitFor(() => extension.isActive, 'the command must activate Heme Blood from cold')
+  const action = extension.packageJSON.contributes.commands.find(c => c.command === command)
+  assert.equal(action?.category, 'Heme Blood')
+  assert.ok(['Open Example', 'サンプルを開く'].includes(action.title.original ?? action.title))
+  const samples = () => vscode.workspace.textDocuments.filter(d => d.isUntitled && d.languageId === 'heme-blood')
+  const docs = samples()
+  assert.equal(docs.length, 2)
+  const copy = async name => {
+    const original = await readFile(path.join(fixtures, name), 'utf8')
+    const doc = docs.find(d => d.getText() === original)
+    assert.ok(doc, 'expected an exact unsaved copy of ' + name)
+    assert.equal(doc.uri.scheme, 'untitled')
+    assert.ok(vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
+      tab.input?.uri?.toString() === doc.uri.toString() && !tab.isPreview)))
+    return doc
+  }
+  const receipt = await copy('receipt.blood')
+  const order = await copy('order.blood')
+  const editor = vscode.window.activeTextEditor
+  assert.equal(editor.document.uri.toString(), order.uri.toString())
+  const at = editor.selection.active
+  assert.equal(order.getText(order.getWordRangeAtPosition(at)), 'subtotal')
+  const locations = await run('Definition', order.uri, at)
+  assert.equal(locations.length, 1)
+  assert.equal((locations[0].targetUri || locations[0].uri).toString(), receipt.uri.toString())
+  assert.equal(receipt.getText(locations[0].targetSelectionRange || locations[0].range), 'subtotal')
+  assert.equal((await run('Reference', order.uri, at)).length, 3)
+  assert.deepEqual((await run('DocumentSymbol', receipt.uri)).map(s => s.name), ['Line', 'subtotal', 'receipt'])
+  await vscode.commands.executeCommand('editor.action.revealDefinition')
+  await waitFor(() => vscode.window.activeTextEditor?.document.uri.toString() === receipt.uri.toString(),
+    'Go to Definition should open the unsaved receipt')
+  await waitFor(() => vscode.window.activeTextEditor.selection.active.line === position(receipt, 'pub fn subtotal').line,
+    'Go to Definition should land on subtotal')
+  await vscode.commands.executeCommand(command)
+  assert.deepEqual(samples().map(d => d.uri.toString()), docs.map(d => d.uri.toString()))
+  assert.equal(vscode.window.activeTextEditor.document.uri.toString(), order.uri.toString())
+  const original = order.getText()
+  assert.ok(await vscode.window.activeTextEditor.edit(edit =>
+    edit.insert(order.positionAt(original.length), '// Keep my edits.\n')))
+  await vscode.commands.executeCommand(command)
+  assert.ok(order.getText().endsWith('// Keep my edits.\n'))
+  assert.equal(vscode.window.activeTextEditor.document.getText(), original)
+  assert.equal(samples().length, 3, 'reuse the receipt and preserve the edited order')
+  const labels = async locale => JSON.parse(await readFile(path.join(extension.extensionPath, 'package.nls' + locale + '.json'), 'utf8'))
+  assert.equal((await labels(''))['command.openExample'], 'Open Example')
+  assert.equal((await labels('.ja'))['command.openExample'], 'サンプルを開く')
+  testStatus(extension)
+}
+
+async function testModes(extension, plain) {
+  const text = 'namespace scratch\nfn total() -> u64 { twice(3) }\n[)'
+  const note = await vscode.workspace.openTextDocument({ language: 'plaintext', content: text })
+  await vscode.window.showTextDocument(note, { preview: false })
+  assert.equal(extension.isActive, false)
+  const draft = await vscode.languages.setTextDocumentLanguage(note, 'heme-blood')
+  await waitFor(() => extension.isActive, 'selecting Heme Blood on a new document should start the client')
+  assert.ok(draft.isUntitled)
+  assert.deepEqual((await run('DocumentSymbol', draft.uri)).map(s => s.name), ['total'])
+  await waitFor(() => problems(draft)[0]?.code === 'mismatch', 'untitled diagnostics')
+  const call = position(draft, 'twice(3)', 2)
+  assert.deepEqual(await run('Definition', draft.uri, call) ?? [], [])
+  assert.deepEqual(await run('DocumentSymbol', plain.uri) ?? [], [])
+  assert.deepEqual(problems(plain), [])
+
+  const opted = await vscode.languages.setTextDocumentLanguage(plain, 'heme-blood')
+  assert.equal(opted.uri.scheme, 'file')
+  assert.equal(path.extname(opted.fileName), '.txt')
+  assert.deepEqual((await run('DocumentSymbol', opted.uri)).map(s => s.name), ['twice'])
+  await waitFor(() => problems(opted)[0]?.code === 'mismatch', 'opted-in .txt diagnostics')
+  const jump = await run('Definition', draft.uri, call)
+  assert.equal(jump.length, 1)
+  assert.equal((jump[0].targetUri || jump[0].uri).toString(), opted.uri.toString())
+  assert.equal((await run('Reference', draft.uri, call)).length, 2)
+  assert.ok((await run('CompletionItem', draft.uri, call)).items.some(i => i.label === 'twice' && i.detail?.includes('fn twice')))
+
+  const other = await vscode.languages.setTextDocumentLanguage(opted, 'blood')
+  await waitFor(() => problems(other).length === 0, 'switching Blood modes should remove Heme diagnostics')
+  assert.deepEqual(await run('DocumentSymbol', other.uri) ?? [], [])
+  assert.deepEqual(await run('Definition', draft.uri, call) ?? [], [])
+  await vscode.languages.setTextDocumentLanguage(draft, 'plaintext')
+  await waitFor(() => problems(draft).length === 0, 'leaving Heme Blood should clear unsaved diagnostics')
+
+  const provider = vscode.workspace.registerTextDocumentContentProvider('heme-memory', { provideTextDocumentContent: () => text })
+  try {
+    const virtual = await vscode.workspace.openTextDocument(vscode.Uri.parse('heme-memory:/draft.blood'))
+    assert.equal(virtual.languageId, 'heme-blood')
+    assert.deepEqual(await run('DocumentSymbol', virtual.uri) ?? [], [])
+    assert.deepEqual(problems(virtual), [])
+  } finally {
+    provider.dispose()
+  }
+}
+
+async function testFiles(extension) {
   const receipt = await open('receipt.blood')
   assert.equal(receipt.languageId, 'heme-blood')
   await vscode.window.showTextDocument(receipt, { preview: false })
   await waitFor(() => extension.isActive, 'opening .blood should activate Heme Blood')
-  assert.deepEqual(extension.packageJSON.activationEvents, ['onLanguage:heme-blood'])
-  assert.equal(extension.packageJSON.capabilities?.untrustedWorkspaces?.supported, true)
-  assert.equal(extension.packageJSON.capabilities?.virtualWorkspaces, false)
   const order = await open('order.blood')
   const editor = await vscode.window.showTextDocument(order, { preview: false })
-  const run = (command, ...args) => vscode.commands.executeCommand('vscode.execute' + command + 'Provider', ...args)
 
   const call = position(order, 'subtotal(item)', 3)
   const hovers = await run('Hover', order.uri, call)
@@ -166,6 +283,29 @@ exports.run = async function () {
   const layers = await run('CompletionItem', providers.uri, position(providers, 'Price.Fixed(150)', 8))
   assert.ok(layers.items.some(item => item.label === 'Fixed' && item.detail?.includes('layer Price.Fixed')))
   assert.equal(vscode.languages.getDiagnostics(providers.uri).filter(d => d.source === 'heme-blood').length, 0)
+}
+
+exports.run = async function () {
+  assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, fixtures)
+  assert.equal(vscode.workspace.isTrusted, false, 'exercise the extension in Restricted Mode')
+  const extension = vscode.extensions.getExtension('ameyanagi.heme-blood')
+  assert.ok(extension)
+  assert.ok(extension.packageJSON.activationEvents.includes('onLanguage:heme-blood'))
+  assert.deepEqual(extension.packageJSON.contributes.languages[0].extensions, ['.blood'])
+  assert.equal(extension.packageJSON.capabilities?.untrustedWorkspaces?.supported, true)
+  assert.equal(extension.packageJSON.capabilities?.virtualWorkspaces, false)
+  const plain = await open('scratch.txt')
+  const associations = () => vscode.workspace.getConfiguration('files').get('associations')
+  const original = associations()
+  await vscode.window.showTextDocument(plain, { preview: false })
+  assert.equal(plain.languageId, 'plaintext')
+  assert.equal(extension.isActive, false, 'a .txt file must not activate Heme Blood')
+  const entry = process.env.HEME_BLOOD_ENTRY
+  if (entry === 'command') await testCommand(extension)
+  else if (entry === 'modes') await testModes(extension, plain)
+  else if (entry === 'files') await testFiles(extension)
+  else assert.fail('unknown editor scenario ' + entry)
+  assert.deepEqual(associations(), original)
   assert.equal(vscode.workspace.isTrusted, false)
-  console.log('Heme Blood passed packaged VS Code tests in Restricted Mode')
+  console.log('Heme Blood passed ' + entry + ' in Restricted Mode')
 }

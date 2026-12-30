@@ -1,7 +1,7 @@
 {
   "name": "heme-blood",
   "displayName": "Heme Blood",
-  "description": "Blood signatures, navigation, outline, completion and structural diagnostics for open .blood files.",
+  "description": "Blood signatures, navigation, outline, completion and structural diagnostics for open files and untitled documents.",
   "version": "0.1.0",
   "private": true,
   "license": "(MIT OR Apache-2.0)",
@@ -18,6 +18,13 @@
     "virtualWorkspaces": false
   },
   "contributes": {
+    "commands": [
+      {
+        "command": "heme-blood.openExample",
+        "category": "Heme Blood",
+        "title": "%command.openExample%"
+      }
+    ],
     "languages": [
       {
         "id": "heme-blood",

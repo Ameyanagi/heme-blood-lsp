@@ -36,3 +36,24 @@ test "invalidated text vanishes from open-file results until a full snapshot arr
     let repaired = server.handle(lookup)?
     assert results(repaired)?.decode<Vec<heme.Location>>()?[0].range.start.line == 2
 }
+
+test "untitled documents share namespace bindings and remove them on close" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let decl = opened("receipt", "namespace demo\npub fn subtotal() -> u64 { 4 }")
+        .replace("file:///receipt.blood", "untitled:Untitled-1").replace("\"blood\"", "\"heme-blood\"")
+    let caller = opened("order", "namespace demo\nfn order() -> u64 { subtotal() }\n[)")
+        .replace("file:///order.blood", "untitled:Untitled-2").replace("\"blood\"", "\"heme-blood\"")
+    let _ = server.handle(decl)?
+    let report = server.handle(caller)?
+    assert diagnostics(report)?[0].code == .Some("mismatch")
+    let lookup = query("definition", "order", 1, 22).replace("file:///order.blood", "untitled:Untitled-2")
+    let answer = server.handle(lookup)?
+    let matches = results(answer)?.decode<Vec<heme.Location>>()?
+    assert matches.len() == 1 && matches[0].uri == "untitled:Untitled-1"
+    assert matches[0].range.start == heme.Position { line: 1, character: 7 }
+    let _ = server.handle(r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"untitled:Untitled-1"}}}"#)?
+    let removed = server.handle(lookup)?
+    results(removed)?.as_null()?
+}

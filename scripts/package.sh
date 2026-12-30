@@ -2,7 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/fetch.sh
-mkdir -p dist editors/vscode/bin
+# A dot directory keeps bundled copies out of the package's source tree.
+mkdir -p dist editors/vscode/bin editors/vscode/.examples
+cp examples/receipt.blood examples/order.blood editors/vscode/.examples/
 target=$(node -p 'process.platform + "-" + process.arch')
 binary=heme-blood-lsp
 if [[ "$target" == win32-* ]]; then binary+=.exe; fi

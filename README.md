@@ -18,13 +18,43 @@ x86-64 is the tested target.
 ```sh
 scripts/package.sh
 code --install-extension "$PWD/dist/heme-blood.vsix"
-code "$PWD/examples/receipt.blood" "$PWD/examples/order.blood"
+code --new-window
+```
+
+Open the Command Palette with Ctrl+Shift+P and choose **Heme Blood: Open
+Example** (**Heme Blood: サンプルを開く** in Japanese). Two unsaved tabs
+contain copies of `receipt.blood` and `order.blood`. The cursor starts on
+`subtotal` in the order. Press F12 to jump to its definition in the
+receipt. No workspace or write access is required. Repeating the command
+reuses unchanged copies and leaves edits alone.
+
+### Use your own files
+
+Open a local `.blood` file, or press Ctrl+K M and choose **Heme Blood** in
+any local file or new unsaved document. Plain text stays quiet until you
+choose the mode. The extension doesn't change your file association
+settings. Language Status shows **Heme Blood starting**, **Heme Blood active** or a
+**Heme Blood stopped** warning. Analysis happens locally and covers only
+open documents in this mode. Keep related files open for navigation.
+
+If [Blood's syntax extension](https://github.com/anomalyco/blood/blob/v0.0.26/editors/textmate/package.json)
+is installed, either mode may own the `.blood` association. Heme uses its
+own language ID (`heme-blood`) and stays out of the `blood` mode so it
+doesn't add a second provider there. Choose the other mode when you need
+features registered specifically for `blood`. Virtual documents and
+virtual workspaces are unsupported.
+
+### Explore the saved examples
+
+Use a separate window so duplicate declarations in unsaved tabs don't
+make navigation ambiguous.
+
+```sh
+code --new-window "$PWD/examples/receipt.blood" "$PWD/examples/order.blood"
 ```
 
 Keep **both files open** and check that the language picker says **Heme
-Blood**. The client only attaches to local `.blood` files in that mode.
-If another extension owns the file association, select Heme Blood in the
-picker or use the development host below.
+Blood**.
 
 1. In `order.blood`, hover over `subtotal(item)` to see the signature and
    documentation. Press F12 on `subtotal` or `Line` to jump to the declaration.
@@ -141,12 +171,12 @@ scripts/test-vscode.sh
 
 The Linux integration test needs `timeout` and either an X display
 or `xvfb-run`. Set `VSCODE_BIN` to the Electron executable or its `bin/code`
-launcher if `code` is outside PATH. It installs the VSIX with the CLI
-as a regular user extension in a fresh profile and opens a temporary copy
-of the examples folder. It checks that the workspace remains untrusted,
-that opening a Blood file activates the client automatically, and that
-every provider works. The package script uses `npm ci` with the checked-in
-client lockfile.
+launcher if `code` is outside PATH. The test installs the VSIX with the CLI
+in three fresh profiles in Restricted Mode. It starts from the example
+command, the language picker and a saved Blood file. It checks navigation
+between unsaved tabs, opting into and out of Heme Blood, the language
+status binding, all providers and unchanged workspace files. The package
+script uses `npm ci` with the checked-in client lockfile.
 
 ## Using Heme
 

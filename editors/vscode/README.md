@@ -1,15 +1,25 @@
 # Heme Blood
 
-Open a local .blood file in the **Heme Blood** language mode. Hover over a
-function call, use Go to Definition, Find All References or Outline, or
-request completion partway through a name. Keep related files open for
-cross-file navigation. The extension runs in Restricted Mode using only
-the bundled native stdio server. It never runs the Blood compiler or
-workspace code. Virtual workspaces are unsupported.
+Run **Heme Blood: Open Example** (**Heme Blood: サンプルを開く**) from the
+Command Palette. The extension opens two unsaved examples with the cursor
+on `subtotal`. Press F12 to jump to the declaration in the other tab.
+
+Open a local `.blood` file or use **Change Language Mode** to choose
+**Heme Blood** for an unsaved draft or any other local file. Plain text
+stays quiet by default. If another extension opens your files in
+**Blood**, choose **Heme Blood** to use these features. The two language
+IDs stay separate.
+
+Hover over a function call, use Find All References or Outline, or request
+completion partway through a name. Language Status shows whether Heme
+Blood is starting, active or stopped. Keep related documents open for
+cross-file navigation. Duplicate declarations can make a jump ambiguous.
 
 This is a lexical tool. Diagnostics cover delimiters and unclosed literals.
-Use the compiler to check types and the complete Blood grammar. If another
-Blood extension is active, choose Heme Blood in the language picker.
+Use the compiler to check types and the complete Blood grammar. Analysis
+is local and limited to open Heme Blood documents. Restricted Mode uses
+the same bundled native server. It never runs the Blood compiler or
+workspace code. Virtual documents and workspaces are unsupported.
 
 The grammar is from [Blood 0.0.26](https://github.com/anomalyco/blood/tree/v0.0.26/editors/textmate),
 with a separate scope name. Its MIT license is included in syntaxes/LICENSE.
