@@ -26,27 +26,32 @@ function position(doc, needle, delta = 0) {
 function testStatus(extension) {
   const { State } = require(require.resolve('vscode-languageclient/node', { paths: [extension.extensionPath] }))
   const { trackStatus } = require(path.join(extension.extensionPath, 'status.cjs'))
-  const events = new vscode.EventEmitter()
-  const item = {}
-  const binding = trackStatus({ state: State.Stopped, onDidChangeState: events.event }, item)
-  try {
-    assert.equal(item.name, 'Heme Blood')
-    assert.equal(item.text, 'Heme Blood stopped')
-    for (const [newState, text, busy, level] of [
-      [State.Starting, 'Heme Blood starting', true, 'Information'],
-      [State.Running, 'Heme Blood active', false, 'Information'],
-      [State.Stopped, 'Heme Blood stopped', false, 'Warning'],
-      [State.StartFailed, 'Heme Blood stopped', false, 'Warning'],
-    ]) {
-      events.fire({ newState })
-      assert.equal(item.text, text)
-      assert.equal(item.busy, busy)
-      assert.equal(item.severity, vscode.LanguageStatusSeverity[level])
-      assert.match(item.detail, /local lexical analysis of open documents only/i)
+  for (const [locale, starting, active, stopped, local, output] of [
+    ['en-US', 'starting', 'active', 'stopped', /local lexical analysis of open documents only/i, /Heme Blood in Output/],
+    ['ja-JP', 'を起動中', 'が動作中', 'が停止中', /開いている.*この端末/, /出力.*Heme Blood/]
+  ]) {
+    const events = new vscode.EventEmitter()
+    const item = {}
+    const binding = trackStatus({ state: State.Stopped, onDidChangeState: events.event }, item, locale)
+    try {
+      assert.equal(item.name, 'Heme Blood')
+      assert.equal(item.text, 'Heme Blood ' + stopped)
+      for (const [newState, text, busy, level, detail] of [
+        [State.Starting, starting, true, 'Information', local],
+        [State.Running, active, false, 'Information', local],
+        [State.Stopped, stopped, false, 'Warning', output],
+        [State.StartFailed, stopped, false, 'Warning', output],
+      ]) {
+        events.fire({ newState })
+        assert.equal(item.text, 'Heme Blood ' + text)
+        assert.equal(item.busy, busy)
+        assert.equal(item.severity, vscode.LanguageStatusSeverity[level])
+        assert.match(item.detail, detail)
+      }
+    } finally {
+      binding.dispose()
+      events.dispose()
     }
-  } finally {
-    binding.dispose()
-    events.dispose()
   }
 }
 
@@ -94,11 +99,50 @@ async function testCommand(extension) {
     edit.insert(order.positionAt(original.length), '// Keep my edits.\n')))
   await vscode.commands.executeCommand(command)
   assert.ok(order.getText().endsWith('// Keep my edits.\n'))
-  assert.equal(vscode.window.activeTextEditor.document.getText(), original)
-  assert.equal(samples().length, 3, 'reuse the receipt and preserve the edited order')
+  assert.equal(vscode.window.activeTextEditor.document.uri.toString(), order.uri.toString())
+  assert.equal(samples().length, 2, 'reuse the receipt and the edited order')
+  const guests = position(order, '0..GUESTS', 4)
+  const guestTargets = await run('Definition', order.uri, guests)
+  assert.equal(guestTargets.length, 1)
+  assert.ok((guestTargets[0].targetSelectionRange || guestTargets[0].range).start.isEqual(position(order, 'const GUESTS', 6)))
+  assert.equal((await run('Reference', order.uri, guests)).length, 2)
+  const receiptEditor = await vscode.window.showTextDocument(receipt)
+  assert.ok(await receiptEditor.edit(edit => edit.insert(receipt.positionAt(0), '// My receipt\n')))
+  await Promise.all([vscode.commands.executeCommand(command), vscode.commands.executeCommand(command)])
+  assert.equal(samples().length, 2)
+  assert.ok(receipt.getText().startsWith('// My receipt\n'))
+  const [target] = await run('Definition', order.uri, at)
+  assert.equal((target.targetUri || target.uri).toString(), receipt.uri.toString())
+  assert.ok((target.targetSelectionRange || target.range).start.isEqual(position(receipt, 'fn subtotal', 3)))
+  const orderEditor = vscode.window.activeTextEditor
+  const call = new vscode.Range(position(order, 'subtotal(item)'), position(order, 'subtotal(item)', 14))
+  assert.ok(await orderEditor.edit(edit => edit.replace(call, '0')))
+  await vscode.commands.executeCommand(command)
+  assert.equal(samples().length, 2)
+  assert.ok(!order.getText().includes('subtotal(item)'))
+  assert.equal(vscode.window.activeTextEditor.document.uri.toString(), order.uri.toString())
+  await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor')
+  await waitFor(() => order.isClosed, 'close just the edited order')
+  await vscode.commands.executeCommand(command)
+  assert.equal(samples().length, 2)
+  const restored = vscode.window.activeTextEditor.document
+  assert.equal(restored.getText(), original)
+  const [fresh] = await run('Definition', restored.uri, position(restored, 'subtotal(item)', 3))
+  assert.equal((fresh.targetUri || fresh.uri).toString(), receipt.uri.toString())
+  assert.ok(receipt.getText().startsWith('// My receipt\n'))
   const labels = async locale => JSON.parse(await readFile(path.join(extension.extensionPath, 'package.nls' + locale + '.json'), 'utf8'))
   assert.equal((await labels(''))['command.openExample'], 'Open Example')
   assert.equal((await labels('.ja'))['command.openExample'], 'サンプルを開く')
+  testStatus(extension)
+}
+
+async function testFailure(extension) {
+  await vscode.commands.executeCommand('heme-blood.openExample')
+  assert.ok(extension.isActive, 'startup failure must leave the command usable')
+  const order = vscode.window.activeTextEditor.document
+  assert.ok(order.isUntitled && order.getText().includes('subtotal(item)'))
+  assert.deepEqual(await run('DocumentSymbol', order.uri) ?? [], [])
+  assert.deepEqual(problems(order), [])
   testStatus(extension)
 }
 
@@ -319,6 +363,7 @@ exports.run = async function () {
   if (entry === 'command') await testCommand(extension)
   else if (entry === 'modes') await testModes(extension, plain)
   else if (entry === 'files') await testFiles(extension)
+  else if (entry === 'failure') await testFailure(extension)
   else assert.fail('unknown editor scenario ' + entry)
   assert.deepEqual(associations(), original)
   assert.equal(vscode.workspace.isTrusted, false)

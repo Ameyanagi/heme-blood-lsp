@@ -26,7 +26,8 @@ Example** (**Heme Blood: サンプルを開く** in Japanese). Two unsaved tabs
 contain copies of `receipt.blood` and `order.blood`. The cursor starts on
 `subtotal` in the order. Press F12 to jump to its definition in the
 receipt. No workspace or write access is required. Repeating the command
-reuses unchanged copies and leaves edits alone.
+returns to the same tabs and keeps your edits. Close either unsaved
+example and run the command again to get a fresh copy of that example.
 
 ### Use your own files
 
@@ -34,8 +35,10 @@ Open a local `.blood` file, or press Ctrl+K M and choose **Heme Blood** in
 any local file or new unsaved document. Plain text stays quiet until you
 choose the mode. The extension doesn't change your file association
 settings. Language Status shows **Heme Blood starting**, **Heme Blood active** or a
-**Heme Blood stopped** warning. Analysis happens locally and covers only
-open documents in this mode. Keep related files open for navigation.
+**Heme Blood stopped** warning, localized for Japanese editors. If the
+server stops, choose **Heme Blood** in the **Output** panel to see the
+error. Analysis happens locally and covers only open documents in this
+mode. Keep related files open for navigation.
 
 If [Blood's syntax extension](https://github.com/anomalyco/blood/blob/v0.0.26/editors/textmate/package.json)
 is installed, either mode may own the `.blood` association. Heme uses its
@@ -203,11 +206,13 @@ same-name bindings, and measure F12 on the final use in the largest case.
 The Linux integration test needs `timeout` and either an X display
 or `xvfb-run`. Set `VSCODE_BIN` to the Electron executable or its `bin/code`
 launcher if `code` is outside PATH. The test installs the VSIX with the CLI
-in three fresh profiles in Restricted Mode. It starts from the example
+in four fresh profiles in Restricted Mode. It starts from the example
 command, the language picker and a saved Blood file. It checks navigation
-between unsaved tabs, opting into and out of Heme Blood, the language
-status binding, all providers and unchanged workspace files. The package
-script uses `npm ci` with the checked-in client lockfile.
+between edited unsaved tabs, opting into and out of Heme Blood, English
+and Japanese status strings, all providers and unchanged workspace files.
+The fourth profile checks startup failure with the bundled server removed
+from that isolated installation. The package script uses `npm ci` with the
+checked-in client lockfile.
 
 ## Using Heme
 

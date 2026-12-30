@@ -1,13 +1,14 @@
-const { LanguageStatusSeverity } = require('vscode')
+const { env, LanguageStatusSeverity } = require('vscode')
 const { State } = require('vscode-languageclient/node')
 
-exports.trackStatus = function (client, item) {
+exports.trackStatus = function (client, item, locale = env.language) {
+  const labels = locale.startsWith('ja') ? require('./package.nls.ja.json') : require('./package.nls.json')
   item.name = 'Heme Blood'
-  item.detail = 'Local lexical analysis of open documents only.'
   function update(state) {
     const starting = state === State.Starting
     const running = state === State.Running
-    item.text = starting ? 'Heme Blood starting' : running ? 'Heme Blood active' : 'Heme Blood stopped'
+    item.text = labels[starting ? 'status.starting' : running ? 'status.active' : 'status.stopped']
+    item.detail = labels[starting || running ? 'status.local' : 'status.unavailable']
     item.busy = starting
     item.severity = starting || running ? LanguageStatusSeverity.Information : LanguageStatusSeverity.Warning
   }

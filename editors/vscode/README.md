@@ -3,6 +3,8 @@
 Run **Heme Blood: Open Example** (**Heme Blood: サンプルを開く**) from the
 Command Palette. The extension opens two unsaved examples with the cursor
 on `subtotal`. Press F12 to jump to the declaration in the other tab.
+Rerun the command to return to the same examples with your edits intact.
+Close one tab and rerun the command to restore that example.
 
 Open a local `.blood` file or use **Change Language Mode** to choose
 **Heme Blood** for an unsaved draft or any other local file. Plain text
@@ -11,8 +13,10 @@ stays quiet by default. If another extension opens your files in
 IDs stay separate.
 
 Hover over a function call, use Find All References or Outline, or request
-completion partway through a name. Language Status shows whether Heme
-Blood is starting, active or stopped. Keep related documents open for
+completion partway through a name. F12 also follows local variables,
+parameters and simple patterns within their scope. Language Status shows
+whether Heme Blood is starting, active or stopped. If it stops, select
+**Heme Blood** in the **Output** panel. Keep related documents open for
 cross-file navigation. Duplicate declarations can make a jump ambiguous.
 
 This is a lexical tool. Diagnostics cover delimiters and unclosed literals.

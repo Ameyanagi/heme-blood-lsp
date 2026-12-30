@@ -48,7 +48,7 @@ if [[ -z "${DISPLAY:-}" ]]; then display=(xvfb-run -a); fi
 cat >"$profile/settings.json" <<'JSON'
 {"chat.disableAIFeatures":true,"extensions.autoUpdate":"off","update.mode":"none","telemetry.telemetryLevel":"off"}
 JSON
-for entry in command modes files; do
+for entry in command modes files failure; do
   root="$profile/$entry"
   mkdir -p "$root/data/User" "$root/extensions"
   cp "$profile/settings.json" "$root/data/User/settings.json"
@@ -61,6 +61,11 @@ for entry in command modes files; do
     cmp "examples/$sample" "${installed[0]}/.examples/$sample"
   done
   grep -Fq 'MIT OR Apache-2.0' "${installed[0]}/LICENSE.txt"
+  # Only the isolated failure scenario lacks its installed server. The
+  # resulting startup error must go to Output and leave examples usable.
+  if [[ "$entry" == failure ]]; then
+    mv "${installed[0]}/bin/heme-blood-lsp" "$root/disabled-server"
+  fi
   HEME_BLOOD_ENTRY="$entry" timeout 90s "${display[@]}" "$editor" \
     "${args[@]}" --disable-gpu \
     --skip-welcome --skip-release-notes \
@@ -73,4 +78,7 @@ for entry in command modes files; do
   }
   diff -r "$profile/original" "$HEME_BLOOD_FIXTURES"
   cmp "$profile/settings.json" "$root/data/User/settings.json"
+  if [[ "$entry" == failure ]]; then
+    grep -rEq --include='*Heme Blood*.log' 'ENOENT|create connection to server' "$root/data/logs"
+  fi
 done

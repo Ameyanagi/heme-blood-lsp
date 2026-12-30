@@ -1,3 +1,8 @@
 {
-  "command.openExample": "サンプルを開く"
+  "command.openExample": "サンプルを開く",
+  "status.starting": "Heme Blood を起動中",
+  "status.active": "Heme Blood が動作中",
+  "status.stopped": "Heme Blood が停止中",
+  "status.local": "開いているドキュメントだけをこの端末上で字句解析します。",
+  "status.unavailable": "解析を利用できません。出力パネルで Heme Blood を確認してください。"
 }
