@@ -34,6 +34,7 @@ async function primeTabs() {
     const { uri } = tab.input
     if (!local(uri) || !uri.path.endsWith('.blood')) continue
     if (seen.has(uri.toString()) || folder(uri) !== root) continue
+    if (workspace.asRelativePath(uri, false).split(path.sep).some(part => part.startsWith('.'))) continue
     seen.add(uri.toString())
     pending.push(load(tab, uri))
     if (pending.length === 8) break

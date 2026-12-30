@@ -42,6 +42,9 @@ export HEME_BLOOD_FIXTURES="$profile/examples"
 mkdir -p "$HEME_BLOOD_FIXTURES"
 cp examples/*.blood "$HEME_BLOOD_FIXTURES/"
 cp examples/receipt.blood "$profile/outside.blood"
+mkdir -p "$HEME_BLOOD_FIXTURES/.private"
+cp examples/receipt.blood "$HEME_BLOOD_FIXTURES/.receipt.blood"
+cp examples/receipt.blood "$HEME_BLOOD_FIXTURES/.private/receipt.blood"
 printf '%1048577s' '' >"$HEME_BLOOD_FIXTURES/large.blood"
 for i in {1..8}; do printf 'namespace spare%s\n' "$i" >"$HEME_BLOOD_FIXTURES/spare$i.blood"; done
 printf '%s\n' 'namespace scratch' 'pub fn twice(n: u64) -> u64 { n * 2 }' '[)' >"$HEME_BLOOD_FIXTURES/scratch.txt"
@@ -81,6 +84,7 @@ for entry in launch tabModes command modes files failure; do
   fi
   if [[ "$entry" == tabModes ]]; then
     targets+=("$HEME_BLOOD_FIXTURES/providers.blood" "$HEME_BLOOD_FIXTURES/scratch.txt"
+      "$HEME_BLOOD_FIXTURES/.receipt.blood" "$HEME_BLOOD_FIXTURES/.private/receipt.blood"
       "$HEME_BLOOD_FIXTURES/large.blood" "$profile/outside.blood" "$HEME_BLOOD_FIXTURES/missing.blood"
       "$HEME_BLOOD_FIXTURES"/spare*.blood)
   fi

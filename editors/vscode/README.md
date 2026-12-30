@@ -22,8 +22,9 @@ cross-file navigation. Duplicate declarations can make a jump ambiguous.
 When starting on a local file, Heme Blood can load up to eight other
 `.blood` text tabs in the same editor group and workspace folder. This
 lets F12 reach background tabs without switching to them first. It skips
-files over 1 MiB and waits at most 300 ms. Select a tab once if VS Code
-has yet to load it. Heme Blood never searches the workspace for files.
+hidden paths and files over 1 MiB and waits at most 300 ms. Select a tab
+once if VS Code has yet to load it. Heme Blood never searches the workspace
+for files.
 
 This is a lexical tool. Diagnostics cover delimiters and unclosed literals.
 Use the compiler to check types and the complete Blood grammar. Analysis

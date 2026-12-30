@@ -43,9 +43,9 @@ mode. Keep related files open for navigation.
 VS Code can show a tab before it loads the file. When Heme Blood starts
 on a local file, it asks VS Code to load up to eight other `.blood` text
 tabs in the same editor group and workspace folder. It leaves focus and
-language modes alone and never searches the folder. It skips files over
-1 MiB and waits at most 300 ms for the batch. If a document is still
-unloaded, select its tab once to include it.
+language modes alone and never searches the folder. It skips hidden files,
+hidden subfolders and files over 1 MiB. It waits at most 300 ms for the
+batch. If a document is still unloaded, select its tab once to include it.
 
 If [Blood's syntax extension](https://github.com/anomalyco/blood/blob/v0.0.26/editors/textmate/package.json)
 is installed, either mode may own the `.blood` association. Heme uses its

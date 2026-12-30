@@ -212,7 +212,8 @@ async function testLaunch(extension, mixed) {
     assert.equal(loaded('receipt.blood')?.languageId, 'blood')
     assert.equal(loaded('providers.blood')?.languageId, 'plaintext')
     assert.ok(loaded('spare1.blood'), 'a missing file should not block other tabs')
-    for (const name of ['scratch.txt', 'large.blood', '../outside.blood', 'missing.blood', 'spare8.blood']) {
+    for (const name of ['scratch.txt', '.receipt.blood', '.private/receipt.blood', 'large.blood',
+      '../outside.blood', 'missing.blood', 'spare8.blood']) {
       assert.ok(tabs().includes(path.resolve(fixtures, name)), name)
       assert.equal(loaded(name), undefined, name + ' should remain an unloaded tab')
     }
