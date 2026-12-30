@@ -145,6 +145,27 @@ exports.run = async function () {
   } finally {
     await vscode.commands.executeCommand('workbench.action.files.revert')
   }
+
+  const providers = await open('providers.blood')
+  await vscode.window.showTextDocument(providers, { preview: false })
+  const entries = await run('DocumentSymbol', providers.uri)
+  for (const [name, needle, delta, kind] of [
+    ['Price.Fixed', 'Price.Fixed(150)', 8, vscode.SymbolKind.Class],
+    ['DefaultPricing', '{ DefaultPricing }', 5, vscode.SymbolKind.Module],
+    ['with_price', 'with_price { yen', 5, vscode.SymbolKind.Function],
+  ]) {
+    const symbol = entries.find(s => s.name === name)
+    assert.equal(symbol?.kind, kind)
+    const usage = position(providers, needle, delta)
+    const locations = await run('Definition', providers.uri, usage)
+    assert.equal(locations.length, 1, name)
+    assert.ok((locations[0].targetSelectionRange || locations[0].range).isEqual(symbol.selectionRange))
+    const refs = await run('Reference', providers.uri, usage)
+    assert.equal(refs.length, 2, name)
+  }
+  const layers = await run('CompletionItem', providers.uri, position(providers, 'Price.Fixed(150)', 8))
+  assert.ok(layers.items.some(item => item.label === 'Fixed' && item.detail?.includes('layer Price.Fixed')))
+  assert.equal(vscode.languages.getDiagnostics(providers.uri).filter(d => d.source === 'heme-blood').length, 0)
   assert.equal(vscode.workspace.isTrusted, false)
   console.log('Heme Blood passed packaged VS Code tests in Restricted Mode')
 }

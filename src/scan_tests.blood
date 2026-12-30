@@ -70,17 +70,26 @@ test "unmatched closers and missing closers have separate codes and bounded outp
 
 @tag("property")
 test "malformed edits keep token, declaration and diagnostic spans in the document" (seed: u64, mut t: std.Tape) {
-    let parts = ["fn ", "struct ", "r#fn", "a", "0", ".", " ", "//", "\r", "\n", "\r\n", "🩸", "猫", "}", "(", "]", "{", "[", ")", "$${", "\"", "\\", "'", "r##\"", "\"##"]
+    let parts = ["fn ", "struct ", "r#fn", "a", "0", ".", " ", "//", "\r", "\n", "\r\n", "🩸", "猫",
+        "}", "(", "]", "{", "[", ")", "$${", "\"", "\\", "'", "r##\"", "\"##", "$$", "$$$$",
+        "type ", "layer ", "service ", "requires ", "match ", "T", ":", "<", ">", ",", "=>"]
     let source = "namespace demo\n"
     for _ in 0..(1 + t.pick(120)) { source.push(parts[t.pick(parts.len())]) }
     let doc = sample(source)
     let diagnostics: Vec<heme.Diagnostic> = []
     let index = build_index(doc, mut diagnostics)
     let last: u64 = 0
-    for token in index.tokens {
+    for i in 0..index.tokens.len() {
+        let token = index.tokens[i]
         assert token.start >= last
         assert token.end > token.start
         assert doc.range(token.start, token.end).is_some()
+        assert token.mate == 0 || (token.mate > i && token.mate < index.tokens.len())
+        if token.word {
+            let _ = closure_call(source, index.tokens, i)
+            let _ = qualifier(source, index, i)
+            let _ = is_label(source, index, i)
+        }
         last = token.end
     }
     for item in index.items {

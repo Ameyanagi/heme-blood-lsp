@@ -15,6 +15,11 @@ priv fn spelling(text: str, token: Token) -> view str from { text } {
     text[token.start..token.end]
 }
 
+priv fn line_break(text: str, start: u64, end: u64) -> bool {
+    let bytes: [u8] = text
+    std.bytes.find_byte2(bytes, start, end, '\r', '\n') < end
+}
+
 priv fn letter(b: u8) -> bool { b == '_' || std.text.is_ascii_alpha(b) }
 priv fn word_byte(b: u8) -> bool { letter(b) || (b >= '0' && b <= '9') }
 

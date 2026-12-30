@@ -1,0 +1,75 @@
+namespace bloodls
+
+// A match subject followed by its first arm can look just like a call
+// with a trailing closure. Stay in the same expression and bound both
+// look-behind and header inspection on long or incomplete lines.
+priv fn closure_context(text: str, tokens: [Token], word: u64) -> bool {
+    let name = spelling(text, tokens[word])
+    if name == "ensures" || (name == "catch" && (word == 0 || spelling(text, tokens[word - 1]) != ".")) { return false }
+    let depth = tokens[word].depth
+    let i = word
+    while i > 0 && word - i < 64 {
+        let prev = tokens[i - 1]
+        if prev.depth < depth { return true }
+        let part = spelling(text, prev)
+        if prev.depth == depth {
+            match part {
+                "match" | "if" | "while" | "for" | "in" | "is" | "requires" | "ensures" => return false,
+                ";" | "," | "return" => return true,
+                _ => (),
+            }
+        }
+        let can_end = prev.word || part == ")" || part == "]" || part == "}"
+        if can_end && spelling(text, tokens[i]) != "." && line_break(text, prev.end, tokens[i].start) {
+            return true
+        }
+        i -= 1
+    }
+    i == 0
+}
+
+priv fn arrow(text: str, tokens: [Token], i: u64, end: u64, first: str) -> bool {
+    i + 1 < end && spelling(text, tokens[i]) == first && tokens[i].end == tokens[i + 1].start &&
+        spelling(text, tokens[i + 1]) == ">"
+}
+
+// Accept simple named annotations, including a dotted name. The caller
+// checks for a parameter separator or an arrow immediately afterwards.
+priv fn annotation_end(text: str, tokens: [Token], start: u64, end: u64) -> Option<u64> {
+    if start >= end || !tokens[start].word { return .None }
+    let i = start + 1
+    while i + 1 < end && spelling(text, tokens[i]) == "." && tokens[i + 1].word { i += 2 }
+    .Some(i)
+}
+
+priv fn binders_end(text: str, tokens: [Token], start: u64, end: u64) -> Option<u64> {
+    let i = start
+    while i < end && tokens[i].word {
+        let name = spelling(text, tokens[i])
+        if (name == "mut" || name == "move" || name == "view") && i + 1 < end && tokens[i + 1].word { i += 1 }
+        i += 1
+        if i < end && spelling(text, tokens[i]) == ":" { i = annotation_end(text, tokens, i + 1, end)? }
+        if i == end || spelling(text, tokens[i]) != "," { break }
+        i += 1
+    }
+    .Some(i)
+}
+
+priv fn closure_call(text: str, tokens: [Token], word: u64) -> bool {
+    let open = word + 1
+    if open >= tokens.len() || spelling(text, tokens[open]) != "{" { return false }
+    let brace = tokens[open]
+    if brace.mate == 0 || spelling(text, tokens[brace.mate]) != "}" ||
+        line_break(text, tokens[word].end, brace.start) { return false }
+    let end = std.num.min(brace.mate, open + 65)
+    let i = open + 1
+    if i < end && spelling(text, tokens[i]) == "(" {
+        let close = tokens[i].mate
+        if close == 0 || close >= end || binders_end(text, tokens, i + 1, close) != .Some(close) { return false }
+        if !arrow(text, tokens, close + 1, end, "-") { return false }
+        i = annotation_end(text, tokens, close + 3, end) ?? return false
+    } else {
+        i = binders_end(text, tokens, i, end) ?? return false
+    }
+    arrow(text, tokens, i, end, "=") && closure_context(text, tokens, word)
+}

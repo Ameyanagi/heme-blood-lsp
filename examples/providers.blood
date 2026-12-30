@@ -1,0 +1,32 @@
+namespace bloodls.example
+
+pub service Price {
+    fn yen() -> u64
+}
+
+/// Set the price for one order.
+pub layer Price.Fixed(value: u64): Price {
+    let amount: u64 = value
+    fn yen() -> u64 { amount }
+}
+
+pub layer Price.Standard: Price {
+    fn yen() -> u64 { 180 }
+}
+
+pub bundle DefaultPricing = { Price.Standard }
+
+/// Apply a calculation to the current unit price.
+pub fn with_price(f: |u64| -> u64) -> u64 needs { Price } {
+    f(Price.yen())
+}
+
+pub fn party_total() -> u64 {
+    provide { Price.Fixed(150) } {
+        with_price { yen => yen * GUESTS }
+    }
+}
+
+pub fn standard_price() -> u64 {
+    provide { DefaultPricing } { Price.yen() }
+}

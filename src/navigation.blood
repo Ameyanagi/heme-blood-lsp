@@ -53,7 +53,8 @@ priv fn site_at(uri: str, index: Index, word: u64, path: str) -> Site from { uri
 }
 
 priv fn visible(site: Site, uri: str, module: str, receiver: str, item: Item) -> bool {
-    if item.hidden && item.kind is .Method && uri != site.uri { return false }
+    if item.hidden && uri != site.uri && !receiver.is_empty() &&
+        (item.kind is .Method | .Layer | .Bundle) { return false }
     let local = module == site.module || module == site.binding
     if local && site.path == receiver {
         return !module.is_empty() || uri == site.uri
@@ -79,7 +80,7 @@ priv fn unique(choices: [Candidate], doc: heme.Document, index: Index, word: u64
     }
     let site = site_at(doc.uri(), index, word, path)
     let next: view str = if word + 1 < index.tokens.len() { spelling(text, index.tokens[word + 1]) } else { "" }
-    let call = next == "(" || next == "<"
+    let call = next == "(" || next == "<" || closure_call(text, index.tokens, word)
     // Filter unrelated receivers before checking for ambiguity. Otherwise
     // every Type.new call would rescan every other constructor in the project.
     if target is .Some(wanted) && !matches_site(choices[wanted], site, call) { return .None }

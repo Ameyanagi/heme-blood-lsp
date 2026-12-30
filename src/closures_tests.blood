@@ -1,0 +1,46 @@
+namespace bloodls
+
+priv fn recognized_closure(source: str) -> bool {
+    let d: Vec<heme.Diagnostic> = []
+    let tokens = scan(sample(source), mut d)
+    for i in 0..tokens.len() {
+        if spelling(source, tokens[i]) == "each" { return closure_call(source, tokens, i) }
+    }
+    false
+}
+
+test "trailing closure lookahead stays inside a bounded matched brace group" {
+    for source in [
+        "each", "each { x =>", "each { } =>", "each { (x) => 2 }", "each { x: => 2 }",
+        "each { x => 1 )", "each // comment\n{ x => x }", "each { a: call(x => 1) }",
+        "match n +\n    each { x => x }", "match\n    demo . each { x => x }",
+    ] {
+        assert !recognized_closure(source)
+    }
+    let large = "a,".repeat(40)
+    assert !recognized_closure("each { $large x => x }")
+    assert !recognized_closure("each { ($large x) -> u64 => x }")
+    assert recognized_closure("each { x => $large x }")
+}
+
+@tag("property")
+test "only a same-line closure head in expression context is a call" (seed: u64, mut t: std.Tape) {
+    let heads = ["", "_", "x", "x, y", "x: u64", "x: demo.Num, y", "mut x", "move x", "view x", "(x) -> u64"]
+    let prefixes = ["", "return ", "let value = ", "match ", "while ", "if ", "match n +\n"]
+    let gaps = [" ", "  \t", "\r", "\n", "\r\n", " // note\n"]
+    let paths = ["each", "demo.each", "demo . each", "Type.each"]
+    let head = heads[t.pick(heads.len())]
+    let p = t.pick(prefixes.len())
+    let gap = t.pick(gaps.len())
+    let path = paths[t.pick(paths.len())]
+    let source = "fn run() { ${prefixes[p]}$path${gaps[gap]}{ $head => 1 } }"
+    assert recognized_closure(source) == (p < 3 && gap < 2)
+}
+
+test "a result binder in an ensures contract is not a trailing call" {
+    let source = "fn ok() -> bool ensures { result => result } { true }"
+    let d: Vec<heme.Diagnostic> = []
+    let tokens = scan(sample(source), mut d)
+    assert spelling(source, tokens[7]) == "ensures"
+    assert !closure_call(source, tokens, 7)
+}

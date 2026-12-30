@@ -291,3 +291,31 @@ test "generic types suppress shadowed completions but still allow a qualified pa
     let after = server.handle(completion_request(6, 2))?
     assert results(after)?.decode<heme.CompletionList>()?.items[0].label == "make"
 }
+
+test "layer and bundle outlines use path leaves and completion hides private companions" {
+    let server = blood_server()
+    let cap = r#"{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}"#
+    let _ = server.handle(INIT.replace("{}", cap))?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", LAYERS))?
+    let reply = server.handle(query("documentSymbol", "lib", 0, 0))?
+    let symbols = results(reply)?.decode<Vec<heme.DocumentSymbol>>()?
+    assert symbols.len() == 9
+    assert symbols[1].name == "Rate.Fixed" && symbols[1].kind == .Class
+    assert symbols[1].selection_range.start == heme.Position { line: 3, character: 15 }
+    assert symbols[5].name == "Base" && symbols[5].kind == .Module
+    assert symbols[6].name == "Legacy" && symbols[6].kind == .Module
+    assert symbols[8].name == "demo.net.Live"
+    let source = "namespace demo\nprovide { Rate. }\nprovide { Ba }\nprovide { demo.net.L }"
+    let _ = server.handle(opened("use", source))?
+    let methods = server.handle(completion_request(1, 15))?
+    let items = results(methods)?.decode<heme.CompletionList>()?.items
+    assert items.len() == 2
+    assert items[0].label == "Fixed" && items[0].kind == .Class
+    assert items[1].label == "Default" && items[1].kind == .Class
+    let direct = server.handle(completion_request(2, 12))?
+    let bundle = results(direct)?.decode<heme.CompletionList>()?.items
+    assert bundle.len() == 1 && bundle[0].label == "Base" && bundle[0].kind == .Module
+    let path = server.handle(completion_request(3, 20))?
+    assert results(path)?.decode<heme.CompletionList>()?.items[0].label == "Live"
+}

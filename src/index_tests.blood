@@ -150,3 +150,33 @@ test "if and match contract bodies stay in the header and preserve the actual fu
         assert signature(text, index.items[1]) == "pub fn std.os.next()"
     }
 }
+
+test "layers keep parameter lists and effect rows while excluding all member bodies" {
+    let source = r#"namespace demo
+pub service Rate default Rate.Default { fn get() -> u64 }
+pub layer Rate.Fixed(
+    value: u64
+): Rate, Audit needs { Log } fails { Bad } {
+    let n: u64 = value
+    fn get() -> u64 { n }
+    ..
+}
+priv layer Rate.Default: Rate { fn get() -> u64 { 3 } }
+pub bundle Base = { Rate.Default }
+pub layer Legacy = {
+    Rate.Default,
+    Other
+}
+pub fn read() -> u64 { provide { Base } { Rate.get() } }"#
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(source), mut d)
+    assert d.is_empty() && index.items.len() == 6
+    let fixed = index.items[1]
+    assert display_name(source, index, fixed) == "Rate.Fixed"
+    assert signature(source, fixed) == "pub layer Rate.Fixed(\n    value: u64\n): Rate, Audit needs { Log } fails { Bad }"
+    assert source[fixed.start..fixed.end].ends_with("..\n}")
+    assert index.items[2].hidden && signature(source, index.items[2]) == "priv layer Rate.Default: Rate"
+    assert signature(source, index.items[3]) == "pub bundle Base = { Rate.Default }"
+    assert signature(source, index.items[4]) == "pub layer Legacy = {\n    Rate.Default,\n    Other\n}"
+    assert signature(source, index.items[5]) == "pub fn read() -> u64"
+}

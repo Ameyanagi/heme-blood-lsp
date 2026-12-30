@@ -1,7 +1,7 @@
 namespace bloodls
 
 @derive(Copy, Eq)
-priv enum Kind { Function, Method, Struct, Enum, Trait, Alias, Constant, Service }
+priv enum Kind { Function, Method, Struct, Enum, Trait, Alias, Constant, Service, Layer, Bundle }
 
 @derive(Copy)
 priv struct Item {
@@ -37,6 +37,8 @@ priv fn kind_of(keyword: str) -> Option<Kind> {
         "type" => .Some(.Alias),
         "const" => .Some(.Constant),
         "service" => .Some(.Service),
+        "layer" => .Some(.Layer),
+        "bundle" => .Some(.Bundle),
         _ => .None,
     }
 }
@@ -232,6 +234,7 @@ priv fn extent(text: str, tokens: [Token], name: u64, kind: Kind) -> (u64, u64) 
                 } else { before == "needs" || before == "fails" || before == "from" }
                 if !clause {
                     let end = if current.mate > 0 { tokens[current.mate].end } else { text.len() }
+                    if kind is .Bundle { return (end, end) }
                     return (last, end)
                 }
             }
@@ -265,6 +268,10 @@ priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -
             continue
         }
         let .Some(kind) = kind_of(keyword) else { continue }
+        // Blood also accepts the legacy spelling "layer Name = { ... }".
+        if kind is .Layer && name + 1 < tokens.len() && spelling(text, tokens[name + 1]) == "=" {
+            kind = .Bundle
+        }
         let prefix: Option<u64> = .None
         if name != i + 1 {
             let path = declaration_prefix(text, tokens, i + 1, name)

@@ -39,6 +39,9 @@ picker or use the development host below.
    emoji or hover over `subtotal` inside the nested string. Add a second
    dollar sign in `${subtotal(item)}` and check that Find All References
    drops this call. Undo to restore it.
+6. In `examples/providers.blood`, use F12 on `Fixed` in `Price.Fixed(150)`,
+   `DefaultPricing` in the `provide` block, or the `with_price` call
+   followed by a closure.
 
 To try the built extension without installing it, run this after packaging.
 
@@ -63,9 +66,9 @@ while creating Blood's local package receipt.
 
 | Feature | Behavior |
 | --- | --- |
-| Outline | Top-level functions, `T.f` methods, structs, enums, traits, type aliases, constants and services |
+| Outline | Top-level functions, `T.f` methods, structs, enums, traits, type aliases, constants, services, layers and bundles |
 | Hover | Declaration header and the first 12 attached `///` lines, including docs above attributes |
-| Definition and references | Unique matches across open files, respecting namespace sections, explicit paths and file-private methods |
+| Definition and references | Unique matches across open files, respecting namespace sections, explicit paths and file-private companion methods, layers and bundles |
 | Completion | Visible declarations matching an identifier prefix, plus explicit paths such as `Line.`. The edit replaces the whole identifier. |
 | Diagnostics | Unmatched or mismatched `()`, `[]`, `{}` and unclosed literals, with negotiated UTF-8, UTF-16 or UTF-32 coordinates |
 
@@ -89,27 +92,38 @@ Spaces and comments around dots are ignored. Completion also works after
 spaces or tabs following a dot. Unnecessary identifier escapes such as
 `r#foo` match `foo` without changing the spelling in Outline or the hover
 signature. Escaped reserved words stay separate from language keywords.
-The scanner treats leading
-lowercase path components as namespaces and an uppercase component as
-the start of a receiver name. Lowercase companion types and uppercase
-namespace components can therefore give incorrect results.
+The scanner treats leading lowercase path components as namespaces and
+an uppercase component as the start of a receiver name. Lowercase
+companion types and uppercase namespace components can therefore give
+incorrect results.
 
 Generic parameters on top-level functions, methods, structs, enums and
 traits hide matching bare names within that declaration. An explicit
 namespace path still finds the top-level declaration.
 
-This is a lexical approximation. It recognizes calls by a following
-`(` or `<`, so passing a function as a value may produce no result. It
-doesn't infer receivers for `some_variable.f()`, navigate to local bindings
-or generic parameters, expand macros, or distinguish two packages using the same
-namespace. Shadowing can cause incorrect matches. Multiple visible
+The server recognizes [layer and bundle declarations](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/syntax/parse/item.blood),
+including the legacy `layer Name = { ... }` spelling for bundles. Layer
+members and service operations do not have separate Outline entries.
+
+Calls can use `(`, `<` or a [trailing closure](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/syntax/parse/closure.blood)
+such as `each { x => x + 1 }`. The closure's opening brace must be on the
+same line as the name. The server looks for an explicit `=>`, recognizes
+simple named type annotations, and checks up to 64 tokens in the header
+and preceding context. Complicated signatures or ambiguous control flow
+can be missed.
+
+This is a lexical approximation. Passing a function as a value may
+produce no result. The server doesn't infer receivers for
+`some_variable.f()`, navigate to local bindings or generic parameters,
+expand macros, or distinguish two packages using the same namespace.
+Shadowing can cause incorrect matches. Multiple visible
 declarations with the same name are omitted from navigation and suggestions.
 Use `blood check` separately for full syntax and type checking.
 
-The service limits each snapshot to 262,144 tokens and 64 diagnostics,
-and expression interpolation to 64 nested levels. If either analysis
-limit is exceeded, the service publishes an informational diagnostic and
-discards that snapshot's index. It offers up to 128 completions.
+The service reports up to 64 diagnostics per snapshot. If the scanner
+would exceed 262,144 tokens or 64 levels of expression interpolation,
+the server discards that index and reports an informational diagnostic.
+It offers up to 128 completions.
 Outline and references reject results over 4,096 entries.
 
 ## Verify

@@ -7,7 +7,8 @@ priv fn kinds(kind: Kind) -> (heme.SymbolKind, heme.CompletionKind) {
         .Struct => (.Struct, .Struct),
         .Enum => (.Enum, .Enum),
         .Trait | .Service => (.Interface, .Interface),
-        .Alias => (.Class, .Class),
+        .Alias | .Layer => (.Class, .Class),
+        .Bundle => (.Module, .Module),
         .Constant => (.Constant, .Constant),
     }
 }

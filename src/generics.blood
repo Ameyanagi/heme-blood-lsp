@@ -15,14 +15,8 @@ priv fn shadowed(index: Index, offset: u64, name: str) -> bool {
     offset < scope.end && scope.names.contains(name)
 }
 
-priv fn line_break(text: str, start: u64, end: u64) -> bool {
-    let bytes: [u8] = text
-    std.bytes.find_byte2(bytes, start, end, '\r', '\n') < end
-}
-
-// A generic list immediately follows the declared name. Only its own
-// parameter heads bind names. Binders in nested angle brackets would
-// instead be arguments to a bound or a default type.
+// A generic list immediately follows the declared name. Names inside
+// nested angle brackets are arguments to a bound or a default type.
 priv fn generic_scope(text: str, tokens: [Token], item: Item) -> Option<GenericScope> {
     if !(item.kind is .Function | .Method | .Struct | .Enum | .Trait) { return .None }
     let open = item.name + 1
