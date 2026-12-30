@@ -40,6 +40,13 @@ server stops, choose **Heme Blood** in the **Output** panel to see the
 error. Analysis happens locally and covers only open documents in this
 mode. Keep related files open for navigation.
 
+VS Code can show a tab before it loads the file. When Heme Blood starts
+on a local file, it asks VS Code to load up to eight other `.blood` text
+tabs in the same editor group and workspace folder. It leaves focus and
+language modes alone and never searches the folder. It skips files over
+1 MiB and waits at most 300 ms for the batch. If a document is still
+unloaded, select its tab once to include it.
+
 If [Blood's syntax extension](https://github.com/anomalyco/blood/blob/v0.0.26/editors/textmate/package.json)
 is installed, either mode may own the `.blood` association. Heme uses its
 own language ID (`heme-blood`) and stays out of the `blood` mode so it
@@ -53,14 +60,16 @@ Use a separate window so duplicate declarations in unsaved tabs don't
 make navigation ambiguous.
 
 ```sh
-code --new-window "$PWD/examples/receipt.blood" "$PWD/examples/order.blood"
+code --new-window "$PWD/examples" --goto \
+  "$PWD/examples/order.blood:10:18" "$PWD/examples/receipt.blood"
 ```
 
 Keep **both files open** and check that the language picker says **Heme
 Blood**.
 
-1. In `order.blood`, hover over `subtotal(item)` to see the signature and
-   documentation. Press F12 on `subtotal` or `Line` to jump to the declaration.
+1. The cursor starts on `subtotal` in `order.blood`. Press F12 to jump
+   directly to its declaration in `receipt.blood`. Return with Alt+Left
+   and hover over the call to see the signature and documentation.
 2. Run **Find All References** on `subtotal`. The two calls and declaration
    should appear. The example in the comment stays out of the results.
 3. Open **Outline** in `receipt.blood`. In `order.blood`, place the cursor
@@ -82,8 +91,8 @@ Blood**.
 To try the built extension without installing it, run this after packaging.
 
 ```sh
-code --disable-extensions --extensionDevelopmentPath="$PWD/editors/vscode" \
-  "$PWD/examples/receipt.blood" "$PWD/examples/order.blood"
+code --new-window --disable-extensions --extensionDevelopmentPath="$PWD/editors/vscode" \
+  "$PWD/examples" --goto "$PWD/examples/order.blood:10:18" "$PWD/examples/receipt.blood"
 ```
 
 ## Build just the stdio server
@@ -213,11 +222,12 @@ same-name bindings, and measure F12 on the final use in the largest case.
 The Linux integration test needs `timeout` and either an X display
 or `xvfb-run`. Set `VSCODE_BIN` to the Electron executable or its `bin/code`
 launcher if `code` is outside PATH. The test installs the VSIX with the CLI
-in four fresh profiles in Restricted Mode. It starts from the example
-command, the language picker and a saved Blood file. It checks navigation
-between edited unsaved tabs, opting into and out of Heme Blood, English
-and Japanese status strings, all providers and unchanged workspace files.
-The fourth profile checks startup failure with the bundled server removed
+in six fresh profiles in Restricted Mode. It checks the first definition
+request with the two CLI tabs above and verifies that unrelated tabs stay
+out of navigation. It also checks navigation between edited unsaved tabs,
+opting into and out of Heme Blood, English and Japanese status strings,
+all providers and unchanged workspace files.
+The final profile checks startup failure with the bundled server removed
 from that isolated installation. The package script uses `npm ci` with the
 checked-in client lockfile.
 

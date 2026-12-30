@@ -41,6 +41,9 @@ EOF
 export HEME_BLOOD_FIXTURES="$profile/examples"
 mkdir -p "$HEME_BLOOD_FIXTURES"
 cp examples/*.blood "$HEME_BLOOD_FIXTURES/"
+cp examples/receipt.blood "$profile/outside.blood"
+printf '%1048577s' '' >"$HEME_BLOOD_FIXTURES/large.blood"
+for i in {1..8}; do printf 'namespace spare%s\n' "$i" >"$HEME_BLOOD_FIXTURES/spare$i.blood"; done
 printf '%s\n' 'namespace scratch' 'pub fn twice(n: u64) -> u64 { n * 2 }' '[)' >"$HEME_BLOOD_FIXTURES/scratch.txt"
 cp -R "$HEME_BLOOD_FIXTURES" "$profile/original"
 display=()
@@ -48,10 +51,16 @@ if [[ -z "${DISPLAY:-}" ]]; then display=(xvfb-run -a); fi
 cat >"$profile/settings.json" <<'JSON'
 {"chat.disableAIFeatures":true,"extensions.autoUpdate":"off","update.mode":"none","telemetry.telemetryLevel":"off"}
 JSON
-for entry in command modes files failure; do
+for entry in launch tabModes command modes files failure; do
   root="$profile/$entry"
   mkdir -p "$root/data/User" "$root/extensions"
-  cp "$profile/settings.json" "$root/data/User/settings.json"
+  settings="$profile/settings.json"
+  if [[ "$entry" == tabModes ]]; then
+    settings="$root/settings.json"
+    sed 's/}$/,"files.associations":{"receipt.blood":"blood","providers.blood":"plaintext"}}/' \
+      "$profile/settings.json" >"$settings"
+  fi
+  cp "$settings" "$root/data/User/settings.json"
   args=(--user-data-dir="$root/data" --extensions-dir="$root/extensions" --disable-telemetry)
   timeout 60s "${VSCODE_CLI:-$cli}" "${args[@]}" --install-extension "$PWD/dist/heme-blood.vsix" </dev/null
   installed=("$root"/extensions/ameyanagi.heme-blood-*)
@@ -66,18 +75,27 @@ for entry in command modes files failure; do
   if [[ "$entry" == failure ]]; then
     mv "${installed[0]}/bin/heme-blood-lsp" "$root/disabled-server"
   fi
+  targets=("$HEME_BLOOD_FIXTURES")
+  if [[ "$entry" == launch || "$entry" == tabModes ]]; then
+    targets+=(--goto "$HEME_BLOOD_FIXTURES/order.blood:10:18" "$HEME_BLOOD_FIXTURES/receipt.blood")
+  fi
+  if [[ "$entry" == tabModes ]]; then
+    targets+=("$HEME_BLOOD_FIXTURES/providers.blood" "$HEME_BLOOD_FIXTURES/scratch.txt"
+      "$HEME_BLOOD_FIXTURES/large.blood" "$profile/outside.blood" "$HEME_BLOOD_FIXTURES/missing.blood"
+      "$HEME_BLOOD_FIXTURES"/spare*.blood)
+  fi
   HEME_BLOOD_ENTRY="$entry" timeout 90s "${display[@]}" "$editor" \
     "${args[@]}" --disable-gpu \
     --skip-welcome --skip-release-notes \
     --extensionDevelopmentPath="$profile/driver" \
     --extensionTestsPath="$PWD/editors/vscode/test.cjs" \
-    "$HEME_BLOOD_FIXTURES" </dev/null 2>&1 | tee "$root/test.log"
+    "${targets[@]}" </dev/null 2>&1 | tee "$root/test.log"
   grep -q "Heme Blood passed $entry" "$root/test.log" || {
     echo "VS Code exited without the Blood test result. Check VSCODE_BIN ($editor)." >&2
     exit 1
   }
   diff -r "$profile/original" "$HEME_BLOOD_FIXTURES"
-  cmp "$profile/settings.json" "$root/data/User/settings.json"
+  cmp "$settings" "$root/data/User/settings.json"
   if [[ "$entry" == failure ]]; then
     grep -rEq --include='*Heme Blood*.log' 'ENOENT|create connection to server' "$root/data/logs"
   fi

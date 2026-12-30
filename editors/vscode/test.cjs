@@ -190,6 +190,42 @@ async function testModes(extension, plain) {
   }
 }
 
+async function testLaunch(extension, mixed) {
+  const source = path.join(fixtures, 'order.blood')
+  const target = path.join(fixtures, 'receipt.blood')
+  const editor = () => vscode.window.activeTextEditor
+  const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs)
+    .filter(tab => tab.input instanceof vscode.TabInputText).map(tab => tab.input.uri.fsPath)
+  await waitFor(() => editor()?.document.fileName === source && editor().selection.active.line === 9 &&
+    tabs().includes(target) && extension.isActive, 'CLI should select the call with both files in tabs')
+  const order = editor().document
+  const call = position(order, 'subtotal(item)')
+  assert.ok(editor().selection.active.isEqual(call))
+  // No receipt open/show command, editor switching or provider retries.
+  const jump = await run('Definition', order.uri, call)
+  const loaded = name => vscode.workspace.textDocuments.find(doc => doc.fileName === path.resolve(fixtures, name))
+  assert.equal(editor().document, order)
+  assert.ok(editor().selection.active.isEqual(call))
+  assert.equal(loaded('summary.blood'), undefined, 'unopened files should stay unloaded')
+  if (mixed) {
+    assert.deepEqual(jump, [], 'other language modes must not contribute definitions')
+    assert.equal(loaded('receipt.blood')?.languageId, 'blood')
+    assert.equal(loaded('providers.blood')?.languageId, 'plaintext')
+    assert.ok(loaded('spare1.blood'), 'a missing file should not block other tabs')
+    for (const name of ['scratch.txt', 'large.blood', '../outside.blood', 'missing.blood', 'spare8.blood']) {
+      assert.ok(tabs().includes(path.resolve(fixtures, name)), name)
+      assert.equal(loaded(name), undefined, name + ' should remain an unloaded tab')
+    }
+    return
+  }
+  assert.equal(jump.length, 1, 'first definition request should find the background tab')
+  assert.equal((jump[0].targetUri || jump[0].uri).fsPath, target)
+  const receipt = vscode.workspace.textDocuments.find(doc => doc.fileName === target)
+  assert.ok(receipt)
+  assert.equal(receipt.getText(jump[0].targetSelectionRange || jump[0].range), 'subtotal')
+  assert.deepEqual(tabs().sort(), [source, target].sort())
+}
+
 async function testFiles(extension) {
   const receipt = await open('receipt.blood')
   assert.equal(receipt.languageId, 'heme-blood')
@@ -353,18 +389,21 @@ exports.run = async function () {
   assert.deepEqual(extension.packageJSON.contributes.languages[0].extensions, ['.blood'])
   assert.equal(extension.packageJSON.capabilities?.untrustedWorkspaces?.supported, true)
   assert.equal(extension.packageJSON.capabilities?.virtualWorkspaces, false)
-  const plain = await open('scratch.txt')
   const associations = () => vscode.workspace.getConfiguration('files').get('associations')
   const original = associations()
-  await vscode.window.showTextDocument(plain, { preview: false })
-  assert.equal(plain.languageId, 'plaintext')
-  assert.equal(extension.isActive, false, 'a .txt file must not activate Heme Blood')
   const entry = process.env.HEME_BLOOD_ENTRY
-  if (entry === 'command') await testCommand(extension)
-  else if (entry === 'modes') await testModes(extension, plain)
-  else if (entry === 'files') await testFiles(extension)
-  else if (entry === 'failure') await testFailure(extension)
-  else assert.fail('unknown editor scenario ' + entry)
+  if (entry === 'launch' || entry === 'tabModes') await testLaunch(extension, entry === 'tabModes')
+  else {
+    const plain = await open('scratch.txt')
+    await vscode.window.showTextDocument(plain, { preview: false })
+    assert.equal(plain.languageId, 'plaintext')
+    assert.equal(extension.isActive, false, 'a .txt file must not activate Heme Blood')
+    if (entry === 'command') await testCommand(extension)
+    else if (entry === 'modes') await testModes(extension, plain)
+    else if (entry === 'files') await testFiles(extension)
+    else if (entry === 'failure') await testFailure(extension)
+    else assert.fail('unknown editor scenario ' + entry)
+  }
   assert.deepEqual(associations(), original)
   assert.equal(vscode.workspace.isTrusted, false)
   console.log('Heme Blood passed ' + entry + ' in Restricted Mode')
