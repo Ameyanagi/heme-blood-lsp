@@ -103,7 +103,10 @@ blood build --frozen --release bloodls.main -o heme-blood-lsp
 ```
 
 Configure your editor to start the resulting executable with no arguments
-for Blood files. It speaks LSP over stdin and stdout. The lockfile pins
+for Blood files. It speaks LSP over stdin and stdout. Send `blood` or
+`heme-blood` as the language ID when opening a document. The server
+ignores other IDs even for a `.blood` path. The bundled VS Code client
+continues to send only documents in **Heme Blood** mode. The lockfile pins
 Heme and its JSON-RPC dependency. The fetch script verifies the lockfile
 while creating Blood's local package receipt.
 

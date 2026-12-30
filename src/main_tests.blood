@@ -57,3 +57,28 @@ test "untitled documents share namespace bindings and remove them on close" {
     let removed = server.handle(lookup)?
     results(removed)?.as_null()?
 }
+
+test "standalone clients can use both Blood IDs without indexing unrelated buffers" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("use", "namespace demo\nfn use_it() { alpha() }"))?
+    let lookup = query("definition", "use", 1, 14)
+    let decl = opened("def", "namespace demo\npub fn alpha() {}\n[)")
+    for mode in ["plaintext", "python", "Blood"] {
+        assert server.handle(decl.replace("\"blood\"", std.json.encode(mode)))?.is_empty()
+        let symbols = server.handle(query("documentSymbol", "def", 1, 7))?
+        results(symbols)?.as_null()?
+        let edit = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///def.blood","version":2},"contentChanges":[{"text":"namespace demo\npub fn alpha() {}"}]}}"#
+        assert server.handle(edit)?.is_empty()
+        let missing = server.handle(lookup)?
+        results(missing)?.as_null()?
+        let close = r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///def.blood"}}}"#
+        assert server.handle(close)?.is_empty()
+    }
+    let report = server.handle(decl.replace("\"blood\"", "\"heme-blood\""))?
+    assert diagnostics(report)?[0].code == .Some("mismatch")
+    let found = server.handle(lookup)?
+    let targets = results(found)?.decode<Vec<heme.Location>>()?
+    assert targets.len() == 1 && targets[0].uri == "file:///def.blood"
+}
