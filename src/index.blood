@@ -18,13 +18,14 @@ priv struct Section { first: u64, name: str }
 
 // Only qualified declarations need an entry. A missing module means the
 // receiver is relative to the containing namespace, as in Line.make.
-priv struct Prefix { module: str, receiver: str }
+priv struct Prefix { first: u64, module: str, receiver: str }
 
 priv struct Index {
     tokens: Vec<Token>
     sections: Vec<Section> = []
     items: Vec<Item> = []
     prefixes: Vec<Prefix> = []
+    generics: Vec<GenericScope> = []
 }
 
 priv fn kind_of(keyword: str) -> Option<Kind> {
@@ -52,14 +53,29 @@ priv fn path_leaf(text: str, tokens: [Token], first: u64) -> u64 {
     i
 }
 
+// An unnecessary r# escape does not change a name. Keep escaped reserved
+// words distinct so e.g. r#if does not turn every conditional into a call.
+priv fn identifier(name: str) -> view str from { name } {
+    if !name.starts_with("r#") { return name }
+    let bare: view str = name[2..]
+    match bare {
+        "_" | "namespace" | "priv" | "fn" | "struct" | "enum" | "const" | "test" |
+        "requires" | "ensures" | "view" | "mut" | "move" | "let" | "if" | "else" |
+        "match" | "loop" | "for" | "recur" | "continue" | "while" | "return" |
+        "break" | "region" | "self" | "Self" | "true" | "false" => name,
+        _ => bare,
+    }
+}
+
 // Assemble a path from identifier tokens. Spaces and comments around a
-// dot are trivia and never participate in a spelling comparison.
-priv fn join_path(text: str, tokens: [Token], first: u64, end: u64) -> str {
+// dot are trivia. Only Outline needs the spelling of each original token.
+priv fn join_path(text: str, tokens: [Token], first: u64, end: u64, written: bool) -> str {
     let path = ""
     let i = first
     while i < end {
         if i > first { path.push(".") }
-        path.push(spelling(text, tokens[i]))
+        let name = spelling(text, tokens[i])
+        path.push(if written { name } else { identifier(name) })
         i += 2
     }
     path
@@ -70,8 +86,12 @@ priv fn join_path(text: str, tokens: [Token], first: u64, end: u64) -> str {
 // no syntactic receiver. Keep the leaf token separate for editor ranges.
 priv fn declaration_prefix(text: str, tokens: [Token], first: u64, name: u64) -> Prefix {
     let split = first
-    while split < name && !std.text.is_ascii_upper(text.byte(tokens[split].start)) { split += 2 }
-    Prefix { module: join_path(text, tokens, first, split), receiver: join_path(text, tokens, split, name) }
+    while split < name && !std.text.is_ascii_upper(identifier(spelling(text, tokens[split])).byte(0)) { split += 2 }
+    Prefix {
+        first
+        module: join_path(text, tokens, first, split, false)
+        receiver: join_path(text, tokens, split, name, false)
+    }
 }
 
 priv fn binding_module(index: Index, item: Item) -> view str from { index } {
@@ -86,10 +106,7 @@ priv fn owner(index: Index, item: Item) -> view str from { index } {
 priv fn display_name(text: str, index: Index, item: Item) -> str {
     let name = spelling(text, index.tokens[item.name])
     let .Some(i) = item.prefix else { return name.to_owned() }
-    let prefix = index.prefixes[i]
-    if prefix.module.is_empty() { return "${prefix.receiver}.$name" }
-    if prefix.receiver.is_empty() { return "${prefix.module}.$name" }
-    "${prefix.module}.${prefix.receiver}.$name"
+    join_path(text, index.tokens, index.prefixes[i].first, item.name + 1, true)
 }
 
 priv fn word_at(index: Index, offset: u64, include_end: bool) -> Option<u64> {
@@ -115,7 +132,13 @@ priv fn enclosing_item(index: Index, at: u64) -> Option<Item> {
 priv fn is_label(text: str, index: Index, word: u64) -> bool {
     let token = index.tokens[word]
     if word > 0 && spelling(text, index.tokens[word - 1]) == "@" { return true }
-    if token.depth == 0 { return false }
+    if token.depth == 0 {
+        // A contextual modifier or keyword is not a use of an identically
+        // named constant. A receiver in the declared path is still a use.
+        let .Some(parent) = enclosing_item(index, token.start) else { return false }
+        let first = if parent.prefix is .Some(i) { index.prefixes[i].first } else { parent.name }
+        return word < first
+    }
     if word + 1 < index.tokens.len() && spelling(text, index.tokens[word + 1]) == ":" { return true }
     if word > 0 {
         let prev = spelling(text, index.tokens[word - 1])
@@ -226,6 +249,7 @@ priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -
     let sections: Vec<Section> = []
     let items: Vec<Item> = []
     let prefixes: Vec<Prefix> = []
+    let generics: Vec<GenericScope> = []
     let through: u64 = 0
     for i in 0..tokens.len() {
         let word = tokens[i]
@@ -235,7 +259,7 @@ priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -
         if !begins_item(text, tokens, i) { continue }
         let name = path_leaf(text, tokens, i + 1)
         if keyword == "namespace" {
-            let path = join_path(text, tokens, i + 1, name + 1)
+            let path = join_path(text, tokens, i + 1, name + 1, false)
             sections.push(Section { first: i, name: move path })
             through = tokens[name].end
             continue
@@ -257,10 +281,12 @@ priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -
         let hidden = first > 0 && spelling(text, tokens[first - 1]) == "priv"
         if hidden || (first > 0 && spelling(text, tokens[first - 1]) == "pub") { first -= 1 }
         let (signature_end, end) = extent(text, tokens, name, kind)
-        items.push(Item { kind, name, prefix, start: tokens[first].start, signature_end, end, hidden })
+        let item = Item { kind, name, prefix, start: tokens[first].start, signature_end, end, hidden }
+        if generic_scope(text, tokens, item) is .Some(scope) { generics.push(move scope) }
+        items.push(item)
         through = end
     }
-    Index { tokens, sections, items, prefixes }
+    Index { tokens, sections, items, prefixes, generics }
 }
 
 priv fn signature(text: str, item: Item) -> str {

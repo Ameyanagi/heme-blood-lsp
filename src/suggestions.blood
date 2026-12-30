@@ -51,7 +51,10 @@ priv fn prompt(text: str, index: Index, offset: u64) -> Option<(u64, u64, u64)> 
     let after = std.slice.partition_point(index.tokens, |token| { token.end <= offset })
     if after == 0 { return .None }
     let before = index.tokens[after - 1]
-    if before.end != offset || spelling(text, before) != "." { return .None }
+    if spelling(text, before) != "." { return .None }
+    for i in before.end..offset {
+        if text.byte(i) != ' ' && text.byte(i) != '\t' { return .None }
+    }
     .Some((after, offset, offset))
 }
 
@@ -61,10 +64,11 @@ priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
     let .Some(index) = files.open.get_view(doc.uri()) else { return .Empty }
     let .Some(offset) = ctx.offset_at(pos) else { return .Empty }
     let .Some((word, start, end)) = prompt(doc.text(), index, offset) else { return .Empty }
-    let .Some(path) = qualifier(doc.text(), index.tokens, word) else { return .Empty }
+    let .Some(path) = qualifier(doc.text(), index, word) else { return .Empty }
     let .Some(range) = doc.range(start, end) else { return .Empty }
     let site = site_at(doc.uri(), index, word, path)
     let prefix = doc.text()[start..offset]
+    let key = identifier(prefix)
     let items: Vec<heme.CompletionItem> = []
     let seen = Set.new<str>()
     let duplicates = Set.new<str>()
@@ -75,21 +79,25 @@ priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
         let .Some(other) = files.open.get_view(uri) else { continue }
         for item in other.items {
             let name = spelling(source.text(), other.tokens[item.name])
-            if !name.starts_with(prefix) { continue }
+            let id = identifier(name)
+            if !name.starts_with(prefix) && !id.starts_with(key) { continue }
+            if path.is_empty() && shadowed(index, offset, id) { continue }
             if !visible(site, uri, binding_module(other, item), owner(other, item), item) { continue }
-            if seen.contains(name) {
-                let _ = duplicates.insert(name.to_owned())
+            if seen.contains(id) {
+                let _ = duplicates.insert(id.to_owned())
                 continue
             }
             if items.len() >= 128 { more = true; continue }
-            let _ = seen.insert(name.to_owned())
+            let _ = seen.insert(id.to_owned())
             let (_, kind) = kinds(item.kind)
+            let filter_text: Option<str> = if name.starts_with(prefix) { .None }
+                else if prefix.starts_with("r#") { .Some("r#$id") } else { .Some(id.to_owned()) }
             items.push(heme.CompletionItem {
-                label: name.to_owned(), kind, detail: .Some(signature(source.text(), item))
+                label: name.to_owned(), kind, filter_text, detail: .Some(signature(source.text(), item))
                 text_edit: .Some(heme.TextEdit { range, new_text: name.to_owned() })
             })
         }
     }
-    items.retain(|item| { !duplicates.contains(item.label) })
+    items.retain(|item| { !duplicates.contains(identifier(item.label)) })
     .Value(heme.CompletionList { items, is_incomplete: more })
 }

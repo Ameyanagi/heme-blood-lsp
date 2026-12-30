@@ -13,7 +13,7 @@ priv fn candidates(files: Files, docs: heme.Documents, name: str) -> Vec<Candida
         let .Some(doc) = docs.get(uri) else { continue }
         let .Some(index) = files.open.get_view(uri) else { continue }
         for item in index.items {
-            if spelling(doc.text(), index.tokens[item.name]) != name { continue }
+            if identifier(spelling(doc.text(), index.tokens[item.name])) != name { continue }
             choices.push(Candidate {
                 uri, item
                 module: binding_module(index, item)
@@ -26,14 +26,16 @@ priv fn candidates(files: Files, docs: heme.Documents, name: str) -> Vec<Candida
 
 // Match bare names in one namespace and explicit paths such as net.open
 // or net.Socket.open. Never infer the type of an arbitrary expression.
-priv fn qualifier(text: str, tokens: [Token], word: u64) -> Option<str> {
+priv fn qualifier(text: str, index: Index, word: u64) -> Option<str> {
+    let tokens = index.tokens
     if word == 0 || spelling(text, tokens[word - 1]) != "." { return .Some("") }
     let start = word
     while start > 0 && spelling(text, tokens[start - 1]) == "." {
         if start < 2 || !tokens[start - 2].word || word - start >= 64 { return .None }
         start -= 2
     }
-    .Some(join_path(text, tokens, start, word))
+    if shadowed(index, tokens[start].start, identifier(spelling(text, tokens[start]))) { return .None }
+    .Some(join_path(text, tokens, start, word, false))
 }
 
 @derive(Copy)
@@ -71,7 +73,10 @@ priv fn unique(choices: [Candidate], doc: heme.Document, index: Index, word: u64
     target: Option<u64>) -> Option<u64> {
     let text = doc.text()
     if is_label(text, index, word) { return .None }
-    let path = qualifier(text, index.tokens, word)?
+    let path = qualifier(text, index, word)?
+    if path.is_empty() && shadowed(index, index.tokens[word].start, identifier(spelling(text, index.tokens[word]))) {
+        return .None
+    }
     let site = site_at(doc.uri(), index, word, path)
     let next: view str = if word + 1 < index.tokens.len() { spelling(text, index.tokens[word + 1]) } else { "" }
     let call = next == "(" || next == "<"
@@ -100,7 +105,7 @@ priv fn resolve(files: Files, ctx: heme.Context, pos: heme.Position, include_end
     let index = files.open.get_view(doc.uri())?
     let word = word_at(index, ctx.offset_at(pos)?, include_end)?
     let token = index.tokens[word]
-    let name = spelling(doc.text(), token)
+    let name = identifier(spelling(doc.text(), token))
     let choices = candidates(files, ctx.workspace.documents, name)
     let chosen = unique(choices, doc, index, word, .None)?
     .Some(Resolution { range: doc.range(token.start, token.end)?, name, choices, chosen })
@@ -136,7 +141,7 @@ priv fn references(mut files: Files, ctx: heme.Context, pos: heme.Position, incl
         let positions = doc.positions()
         for i in 0..index.tokens.len() {
             let token = index.tokens[i]
-            if !token.word || spelling(doc.text(), token) != hit.name { continue }
+            if !token.word || identifier(spelling(doc.text(), token)) != hit.name { continue }
             if !include && uri == choice.uri && i == choice.item.name { continue }
             if unique(hit.choices, doc, index, i, .Some(hit.chosen)).is_none() { continue }
             if found.len() >= 4096 {

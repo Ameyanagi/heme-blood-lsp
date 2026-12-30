@@ -85,15 +85,23 @@ For a declaration such as `pub fn std.os.ExitCleanup.clear()`, Outline shows
 `std.os.ExitCleanup.clear`, while F12 selects just `clear`. A call can use
 the full path or `ExitCleanup.clear()` in the `std.os` namespace. Bare names
 inside a qualified declaration can refer to siblings in that namespace.
-Spaces and comments around dots are ignored. The scanner treats leading
+Spaces and comments around dots are ignored. Completion also works after
+spaces or tabs following a dot. Unnecessary identifier escapes such as
+`r#foo` match `foo` without changing the spelling in Outline or the hover
+signature. Escaped reserved words stay separate from language keywords.
+The scanner treats leading
 lowercase path components as namespaces and an uppercase component as
 the start of a receiver name. Lowercase companion types and uppercase
 namespace components can therefore give incorrect results.
 
+Generic parameters on top-level functions, methods, structs, enums and
+traits hide matching bare names within that declaration. An explicit
+namespace path still finds the top-level declaration.
+
 This is a lexical approximation. It recognizes calls by a following
 `(` or `<`, so passing a function as a value may produce no result. It
-doesn't infer receivers for `some_variable.f()`, resolve locals or generic
-parameters, expand macros, or distinguish two packages using the same
+doesn't infer receivers for `some_variable.f()`, navigate to local bindings
+or generic parameters, expand macros, or distinguish two packages using the same
 namespace. Shadowing can cause incorrect matches. Multiple visible
 declarations with the same name are omitted from navigation and suggestions.
 Use `blood check` separately for full syntax and type checking.

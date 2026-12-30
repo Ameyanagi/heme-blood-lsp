@@ -436,3 +436,85 @@ fn outside() { args() }"#
     let found = server.handle(query("references", "lib", 1, 8))?
     assert results(found)?.decode<Vec<heme.Location>>()?.len() == 2
 }
+
+test "escaped names and path components match plain names without shrinking editor ranges" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let defs = "namespace demo\npub fn r#foo() -> u64 { 42 }\npub fn bar() {}\npub struct T {}\npub fn r#demo.r#T.r#make() -> T { T {} }\npub fn r#if() {}"
+    let _ = server.handle(opened("lib", defs))?
+    let source = r##"namespace r#demo
+foo()
+r#foo()
+r#bar()
+T.make()
+r#demo.T.make()
+demo.r#T.r#make()
+"${r#foo()}"
+if (true) {}
+r#if()"##
+    let _ = server.handle(opened("use", source))?
+    for (line, col, declaration) in [
+        (1u64, 1u64, 1u64), (2, 1, 1), (3, 4, 2), (4, 3, 4), (5, 11, 4), (6, 13, 4), (7, 6, 1), (9, 3, 5)
+    ] {
+        let hit = server.handle(query("definition", "use", line, col))?
+        let locations = results(hit)?.decode<Vec<heme.Location>>()?
+        assert locations.len() == 1 && locations[0].range.start.line == declaration
+    }
+    let response = server.handle(query("hover", "use", 1, 1))?
+    let hovered = results(response)?
+    assert hovered.field("contents")?.field("value")?.as_str()? == "pub fn r#foo() -> u64"
+    assert hovered.field("range")?.decode<heme.Range>()?.end.character == 3
+    let hits = server.handle(query("references", "lib", 1, 7))?
+    let refs = results(hits)?.decode<Vec<heme.Location>>()?
+    assert refs.len() == 3
+    assert refs[0].range.end.character == 3 && refs[1].range.end.character == 5
+    let keyword = server.handle(query("definition", "use", 8, 1))?
+    results(keyword)?.as_null()?
+    let _ = server.handle(opened("duplicate", "namespace demo\npub fn foo() {}"))?
+    let ambiguous = server.handle(query("definition", "use", 1, 1))?
+    results(ambiguous)?.as_null()?
+}
+
+test "a declaration's generic parameters shadow bare top-level names through the end of its body" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let source = r#"namespace demo
+pub struct T {}
+pub struct U {}
+pub fn T.make() -> T { T {} }
+pub fn id<T: std.Copy>(x: T) -> T { x }
+pub fn pair<T: Wrap<U, demo.T>
+    U: std.Copy>(x: T, y: U) -> (T, U) { (x, y) }
+pub struct Pair<T, V = demo.T> { x: T, y: V }
+pub enum Either<T, U> { Left(T), Right(U) }
+pub trait Read<T> { fn get() -> T; }
+pub fn build<T>() -> T { T.make() }
+pub fn final_use() -> T { T.make() }"#
+    let _ = server.handle(opened("use", source))?
+    let hits = server.handle(query("references", "use", 1, 11))?
+    let refs = results(hits)?.decode<Vec<heme.Location>>()?
+    assert refs.len() == 7
+    for i in 0..refs.len() { assert refs[i].range.start.line == [3u64, 3, 3, 5, 7, 11, 11][i] }
+    let no_hits = server.handle(query("references", "use", 2, 11))?
+    assert results(no_hits)?.decode<Vec<heme.Location>>()?.is_empty()
+    for (row, col) in [(4u64, 10u64), (4, 26), (4, 32), (7, 16), (10, 28)] {
+        let hidden = server.handle(query("definition", "use", row, col))?
+        results(hidden)?.as_null()?
+    }
+    let method = server.handle(query("references", "use", 3, 10))?
+    let calls = results(method)?.decode<Vec<heme.Location>>()?
+    assert calls.len() == 1 && calls[0].range.start.line == 11
+}
+
+test "a contextual keyword is not a reference to an escaped constant" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let source = "namespace demo\npub const r#service: bool = true\npub service Clock {}\npub fn check() -> bool { service }"
+    let _ = server.handle(opened("use", source))?
+    let hits = server.handle(query("references", "use", 1, 11))?
+    let refs = results(hits)?.decode<Vec<heme.Location>>()?
+    assert refs.len() == 1 && refs[0].range.start.line == 3
+}

@@ -227,3 +227,67 @@ r"$CO ${demo.tw}"
         results(output)?.as_null()?
     }
 }
+
+test "completion after a spaced qualifier allows horizontal whitespace only" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", "namespace std.os\npub fn args() {}"))?
+    let source = "namespace use\nstd . os . ;\nstd.os.\t  ;\nstd.os. // note\nstd.os.\n  \n\"std.os. \""
+    let _ = server.handle(opened("use", source))?
+    for (row, col) in [(1u64, 11u64), (2, 10)] {
+        let output = server.handle(completion_request(row, col))?
+        let items = results(output)?.decode<heme.CompletionList>()?.items
+        assert items.len() == 1
+        let edit = items[0].text_edit.clone().get()?
+        assert edit.new_text == "args" && edit.range.start == edit.range.end
+        assert edit.range.start == heme.Position { line: row, character: col }
+    }
+    for (row, col) in [(3u64, 15u64), (5, 2), (6, 9)] {
+        let missing = server.handle(completion_request(row, col))?
+        results(missing)?.as_null()?
+    }
+}
+
+test "escaped-name completions retain the written spelling and deduplicate by identity" {
+    let server = blood_server()
+    let cap = r#"{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}"#
+    let _ = server.handle(INIT.replace("{}", cap))?
+    let _ = server.handle(READY)?
+    let defs = "namespace demo\npub fn r#foo() {}\npub fn bar() {}\npub fn r#demo.r#Type.r#make() {}"
+    let _ = server.handle(opened("lib", defs))?
+    let _ = server.handle(opened("use", "namespace demo\nfo\nr#ba\nType.ma\nr#Type.r#ma"))?
+    let reply = server.handle(query("documentSymbol", "lib", 0, 0))?
+    let symbols = results(reply)?.decode<Vec<heme.DocumentSymbol>>()?
+    assert symbols[0].name == "r#foo" && symbols[2].name == "r#demo.r#Type.r#make"
+    for (row, col, old, new) in [
+        (1u64, 2u64, "fo", "r#foo"), (2, 4, "r#ba", "bar"),
+        (3, 7, "ma", "r#make"), (4, 11, "r#ma", "r#make")
+    ] {
+        let result = server.handle(completion_request(row, col))?
+        let items = results(result)?.decode<heme.CompletionList>()?.items
+        assert items.len() == 1
+        let edit = items[0].text_edit.clone().get()?
+        assert edit.new_text == new && edit.range.start.character == col - old.len()
+        assert edit.range.end.character == col
+    }
+    let _ = server.handle(opened("dup", "namespace demo\npub fn foo() {}"))?
+    let dup = server.handle(completion_request(1, 2))?
+    assert results(dup)?.decode<heme.CompletionList>()?.items.is_empty()
+}
+
+test "generic types suppress shadowed completions but still allow a qualified path" {
+    let server = blood_server()
+    let _ = server.handle(INIT)?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("lib", "namespace demo\npub struct T {}\npub fn T.make() {}"))?
+    let _ = server.handle(opened("use", "namespace demo\nfn run<T: std.Copy>() {\n  T\n  T.;\n  demo.T\n}\nT."))?
+    let bare = server.handle(completion_request(2, 3))?
+    assert results(bare)?.decode<heme.CompletionList>()?.items.is_empty()
+    let hidden = server.handle(completion_request(3, 4))?
+    results(hidden)?.as_null()?
+    let qualified = server.handle(completion_request(4, 8))?
+    assert results(qualified)?.decode<heme.CompletionList>()?.items[0].label == "T"
+    let after = server.handle(completion_request(6, 2))?
+    assert results(after)?.decode<heme.CompletionList>()?.items[0].label == "make"
+}

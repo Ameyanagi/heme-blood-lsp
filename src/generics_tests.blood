@@ -1,0 +1,30 @@
+namespace bloodls
+
+test "generic names exclude their bounds and defaults and expire before the following declaration" {
+    let source = r#"namespace demo
+pub struct Pair<
+    r#T: std.Copy + Bound<External, More>
+    Item =
+        Fallback<Other, T>
+> { key: T, value: Item }
+pub struct Tail { key: T }"#
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(source), mut d)
+    assert index.generics.len() == 1 && index.items.len() == 2
+    let item = index.items[0]
+    assert shadowed(index, item.signature_end, "T")
+    assert shadowed(index, item.signature_end, "Item")
+    for name in ["std", "Copy", "Bound", "External", "More", "Fallback", "Other"] {
+        assert !shadowed(index, item.signature_end, name)
+    }
+    assert !shadowed(index, item.start, "Item") && !shadowed(index, item.end, "T")
+    assert !shadowed(index, index.items[1].signature_end, "T")
+}
+
+test "unfinished and non-generic headers cannot hide names in the next declaration" {
+    let source = "fn unfinished<T: Bound\npub fn later(x: T) requires x.n < 3 { use_it<T>(x) }"
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(source), mut d)
+    assert index.items.len() == 2
+    assert index.generics.is_empty()
+}
