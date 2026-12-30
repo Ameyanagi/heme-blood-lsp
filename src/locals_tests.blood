@@ -1,0 +1,302 @@
+namespace bloodls
+
+priv fn with_locals(source: str) -> heme.Server<Files> fails { heme.ProtocolError } {
+    let server = blood_server()
+    let caps = r#"{"textDocument":{"completion":{"completionItemKind":{"valueSet":[6,21]}}}}"#
+    let _ = server.handle(INIT.replace("{}", caps))?
+    let _ = server.handle(READY)?
+    let _ = server.handle(opened("use", source))?
+    server
+}
+
+priv fn local_refs(mut server: heme.Server<Files>, line: u64, col: u64) -> Vec<heme.Position>
+    fails { heme.ProtocolError, std.json.Bad } {
+    let reply = server.handle(query("references", "use", line, col).replace("false", "true"))?
+    let refs = results(reply)?.decode<Vec<heme.Location>>()?
+    let positions: Vec<heme.Position> = []
+    for location in refs {
+        assert location.uri == "file:///use.blood"
+        positions.push(location.range.start)
+    }
+    positions
+}
+
+priv fn at(line: u64, character: u64) -> heme.Position { heme.Position { line, character } }
+
+test "local declaration completion stays quiet in incomplete bindings" {
+    for (before, after) in [
+        ("fn run() { let mut ", ""), ("fn run() { let (", ""),
+        ("fn run() { let .Some(", "),"), ("fn run() { match x { .Some(", ") => 1 } }"),
+        ("fn run() { each { ", " => 1 } }"), ("fn g(", ""),
+        ("fn f(x: u64, move ", ""), ("fn run() { for (x, ", ""),
+        ("fn run() { if x is .Some(", ""), ("fn run() { loop (", ""),
+    ] {
+        let server = with_locals("const total: u64 = 5\n${before}to$after")?
+        let reply = server.handle(completion_request(1, before.len() + 2))?
+        results(reply)?.as_null()?
+    }
+}
+
+test "local malformed let mut never targets a same named constant" {
+    let server = with_locals("const price: u64 = 1\nfn f() { let mut price = 0 }")?
+    for method in ["definition", "hover", "references"] {
+        let reply = server.handle(query(method, "use", 1, 18))?
+        results(reply)?.as_null()?
+    }
+    assert local_refs(mut server, 0, 6)? == [at(0, 6)]
+}
+
+test "local destructuring sees outer values in the initializer and tracks nested scopes" {
+    let source = r#"const price: u64 = 1
+fn f() {
+    let (price, z) = (price, 0)
+    if true {
+        let price = price + z
+        use(price)
+    }
+    use(price)
+}
+fn g() -> u64 { price }"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 0, 7)? == [at(0, 6), at(2, 22), at(9, 16)]
+    assert local_refs(mut server, 2, 11)? == [at(2, 9), at(4, 20), at(7, 8)]
+    assert local_refs(mut server, 5, 13)? == [at(4, 12), at(5, 12)]
+    for (row, col, target) in [(2u64, 12u64, at(2, 9)), (4, 23, at(2, 9)), (5, 12, at(4, 12))] {
+        let reply = server.handle(query("definition", "use", row, col))?
+        assert results(reply)?.decode<Vec<heme.Location>>()?[0].range.start == target
+    }
+}
+
+test "local parameters bind in contracts closures and interpolations" {
+    let source = r##"const total: u64 = 1
+fn run(total: u64) -> u64
+requires total > 0
+ensures { result => result >= total }
+{
+    each { total => total + 1 }
+    let x = map(|total| total + 2)
+    let message = "🍵 $total"
+    total
+}
+fn other() -> u64 { total }"##
+    let server = with_locals(source)?
+    assert local_refs(mut server, 1, 10)? == [at(1, 7), at(2, 9), at(3, 30), at(7, 23), at(8, 4)]
+    assert local_refs(mut server, 3, 21)? == [at(3, 10), at(3, 20)]
+    assert local_refs(mut server, 5, 13)? == [at(5, 11), at(5, 20)]
+    assert local_refs(mut server, 6, 26)? == [at(6, 17), at(6, 24)]
+    assert local_refs(mut server, 0, 7)? == [at(0, 6), at(10, 20)]
+    let refs = server.handle(query("references", "use", 5, 20))?
+    assert results(refs)?.decode<Vec<heme.Location>>()?.len() == 1
+    let hover = server.handle(query("hover", "use", 8, 5))?
+    assert results(hover)?.field("contents")?.field("value")?.as_str()? == "total: u64"
+}
+
+test "local match guard loop and fallback boundaries are disjoint" {
+    let source = r#"const price: u64 = 1
+fn run() {
+    for (price, z) in pairs(price) { use(price) } else { use(price) }
+    loop (price: u64 = price) { break price }
+    match x {
+        .Some(price) if price > 0 => price,
+        .None => price,
+    }
+    if x is .Some(price) && price > 0 { use(price) } else { use(price) }
+    let .Some(price) = read(price) else { return use(price) }
+    use(price)
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 2, 9)? == [at(2, 9), at(2, 41)]
+    assert local_refs(mut server, 3, 10)? == [at(3, 10), at(3, 38)]
+    assert local_refs(mut server, 5, 15)? == [at(5, 14), at(5, 24), at(5, 37)]
+    assert local_refs(mut server, 8, 18)? == [at(8, 18), at(8, 28), at(8, 44)]
+    assert local_refs(mut server, 9, 15)? == [at(9, 14), at(10, 8)]
+    assert local_refs(mut server, 0, 6)? == [
+        at(0, 6), at(2, 28), at(2, 61), at(3, 23), at(6, 17), at(8, 64), at(9, 28), at(9, 53)
+    ]
+}
+
+test "local completion follows scope and masks outer labels only in value positions" {
+    let source = r#"namespace demo
+const total: u64 = 1
+fn run() {
+    if true {
+        let total = total
+        to
+        demo.to
+    }
+    to
+}"#
+    let server = with_locals(source)?
+    for (row, col, kind) in [
+        (4u64, 22u64, heme.CompletionKind.Constant), (5, 10, .Variable), (6, 15, .Constant), (8, 6, .Constant)
+    ] {
+        let reply = server.handle(completion_request(row, col))?
+        let items = results(reply)?.decode<heme.CompletionList>()?.items
+        assert items.len() == 1 && items[0].label == "total" && items[0].kind == kind
+        assert items[0].text_edit.clone().get()?.range.start == at(row, col - 2)
+    }
+}
+
+test "local record aliases, shorthand, wildcards and escaped binders stay separate from fields" {
+    let source = r#"namespace demo
+struct Row { price: u64, total: u64 }
+const price: u64 = 2
+fn f(row: Row) {
+    let Row { price: r#unit, total } = row
+    let (_, price) = (0, price)
+    let r = Row { price: unit, total }
+    use(r.price, r#unit, total, price)
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 1, 7)? == [at(1, 7), at(3, 10), at(4, 8), at(6, 12)]
+    assert local_refs(mut server, 2, 6)? == [at(2, 6), at(5, 25)]
+    assert local_refs(mut server, 4, 24)? == [at(4, 21), at(6, 25), at(7, 17)]
+    assert local_refs(mut server, 4, 31)? == [at(4, 29), at(6, 31), at(7, 25)]
+    assert local_refs(mut server, 5, 12)? == [at(5, 12), at(7, 32)]
+    for (line, col) in [(4u64, 16u64), (6, 21), (7, 11)] {
+        let reply = server.handle(query("definition", "use", line, col))?
+        results(reply)?.as_null()?
+    }
+}
+
+test "local standalone nested blocks and semicolons delimit successive shadowing" {
+    let source = r#"fn f(price: u64) {
+    let price = price
+    {
+        let price = price; use(price)
+    }
+    let price =
+        price +
+        price
+    use(price)
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 0, 5)? == [at(0, 5), at(1, 16)]
+    assert local_refs(mut server, 1, 8)? == [at(1, 8), at(3, 20), at(6, 8), at(7, 8)]
+    assert local_refs(mut server, 3, 12)? == [at(3, 12), at(3, 31)]
+    assert local_refs(mut server, 5, 8)? == [at(5, 8), at(8, 8)]
+}
+
+test "local branch patterns expire before the next newline separated arm or else" {
+    let source = r#"fn f(price: u64) {
+    match row {
+        Row { price, .. } if price > 0 => {
+            use(price)
+        }
+        Row { .. } => price
+    }
+    while row is Row { price, .. } && price > 0 { use(price) }
+    use(price)
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 0, 5)? == [at(0, 5), at(5, 22), at(8, 8)]
+    assert local_refs(mut server, 2, 14)? == [at(2, 14), at(2, 29), at(3, 16)]
+    assert local_refs(mut server, 7, 23)? == [at(7, 23), at(7, 38), at(7, 54)]
+}
+
+test "local duplicate and alternative binders are ambiguous and never fall back to a constant" {
+    for source in [
+        "let (price, price) = p; use(price)",
+        "match p { .A(price) | .B(price) => use(price) }",
+    ] {
+        let server = with_locals("const price: u64 = 1\nfn f() { $source }")?
+        assert local_refs(mut server, 0, 7)? == [at(0, 6)]
+        let last = 9 + std.text.find_sub_in(source, 0, source.len(), "use(price)").get()? + 5
+        let ambiguous = server.handle(query("definition", "use", 1, last))?
+        results(ambiguous)?.as_null()?
+    }
+}
+
+test "local parameters shadow layer state only inside a member body" {
+    let source = r#"namespace demo
+service Counter { fn add(value: u64) -> u64 }
+layer Counter.Zero(value: u64): Counter {
+    let start: u64 = value
+    fn add(value: u64) -> u64 { start + value }
+    fn get() -> u64 { value }
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 2, 19)? == [at(2, 19), at(3, 21), at(5, 22)]
+    assert local_refs(mut server, 4, 11)? == [at(4, 11), at(4, 40)]
+    assert local_refs(mut server, 3, 8)? == [at(3, 8), at(4, 32)]
+}
+
+test "local explicit type slots and member names do not resolve to values" {
+    let source = r#"namespace demo
+struct Row {}
+const price: u64 = 9
+fn Row.total() -> u64 { price }
+fn run(Row: u64, price: u64) {
+    let example: Row = create()
+    use(Row, price, example.price)
+    Row.total()
+    demo.Row.total()
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 4, 7)? == [at(4, 7), at(6, 8), at(7, 4)]
+    assert local_refs(mut server, 4, 17)? == [at(4, 17), at(6, 13)]
+    assert local_refs(mut server, 1, 7)? == [at(1, 7), at(3, 3), at(5, 17), at(8, 9)]
+    assert local_refs(mut server, 3, 8)? == [at(3, 7), at(8, 13)]
+    let reply = server.handle(query("definition", "use", 7, 9))?
+    results(reply)?.as_null()?
+    let completion = server.handle(completion_request(7, 9))?
+    results(completion)?.as_null()?
+}
+
+test "local unclosed blocks still support the final declaration and avoid guessed initializers" {
+    let server = with_locals("const price: u64 = 1\nfn f() {\n  let price = 0")?
+    assert local_refs(mut server, 2, 7)? == [at(2, 6)]
+    let missing = with_locals("const price: u64 = 1\nfn f() { let (price, other) = }")?
+    let reply = missing.handle(query("definition", "use", 1, 15))?
+    results(reply)?.as_null()?
+}
+
+@tag("property")
+test "local scoped bindings keep each initializer attached to the previous declaration" (seed: u64, mut t: std.Tape) {
+    let source = "fn f(price: u64) {\n"
+    let stack: Vec<u64> = [5]
+    let links: Vec<(u64, u64)> = []
+    for _ in 0..(2 + t.pick(50)) {
+        let previous = stack[stack.len() - 1]
+        match t.pick(4) {
+            0 => { source.push("if true {\n"); stack.push(previous) },
+            1 if stack.len() > 1 => { source.push("}\n"); stack.truncate(stack.len() - 1) },
+            2 => {
+                source.push("let ")
+                stack[stack.len() - 1] = source.len()
+                source.push("price = ")
+                links.push((source.len(), previous))
+                source.push("price + 1\n")
+            },
+            _ => {
+                source.push("use(")
+                links.push((source.len(), previous))
+                source.push("price)\n")
+            },
+        }
+    }
+    source.push("}\n".repeat(stack.len()))
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(source), mut d)
+    assert d.is_empty()
+    for (use_at, definition) in links {
+        let word = word_at(index, use_at, false).get()?
+        let id = index.tokens[word].local.to_u64()
+        assert id > 0 && id <= index.locals.len()
+        assert index.tokens[index.locals[id - 1].name].start == definition
+    }
+}
+
+test "local incremental shadowing invalidates old targets and restores outer references on undo" {
+    let server = with_locals("const price: u64 = 5\nfn f() {\n    use(price)\n}")?
+    assert local_refs(mut server, 0, 6)? == [at(0, 6), at(2, 8)]
+    let edit = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///use.blood","version":2},"contentChanges":[{"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":0}},"text":"    let price = price + 1\n"}]}}"#
+    let changed = server.handle(edit)?
+    assert diagnostics(changed)?.is_empty()
+    assert local_refs(mut server, 0, 6)? == [at(0, 6), at(2, 16)]
+    assert local_refs(mut server, 3, 8)? == [at(2, 8), at(3, 8)]
+    let undo = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///use.blood","version":3},"contentChanges":[{"range":{"start":{"line":2,"character":0},"end":{"line":3,"character":0}},"text":""}]}}"#
+    let reverted = server.handle(undo)?
+    assert diagnostics(reverted)?.is_empty()
+    assert local_refs(mut server, 2, 8)? == [at(0, 6), at(2, 8)]
+}

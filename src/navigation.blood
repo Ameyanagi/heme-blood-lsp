@@ -34,7 +34,9 @@ priv fn qualifier(text: str, index: Index, word: u64) -> Option<str> {
         if start < 2 || !tokens[start - 2].word || word - start >= 64 { return .None }
         start -= 2
     }
-    if shadowed(index, tokens[start].start, identifier(spelling(text, tokens[start]))) { return .None }
+    if tokens[start].local != 0 || shadowed(index, tokens[start].start, identifier(spelling(text, tokens[start]))) {
+        return .None
+    }
     .Some(join_path(text, tokens, start, word, false))
 }
 
@@ -73,7 +75,7 @@ priv fn matches_site(choice: Candidate, site: Site, call: bool) -> bool {
 priv fn unique(choices: [Candidate], doc: heme.Document, index: Index, word: u64,
     target: Option<u64>) -> Option<u64> {
     let text = doc.text()
-    if is_label(text, index, word) { return .None }
+    if index.tokens[word].local != 0 || is_label(text, index, word) { return .None }
     let path = qualifier(text, index, word)?
     if path.is_empty() && shadowed(index, index.tokens[word].start, identifier(spelling(text, index.tokens[word]))) {
         return .None
@@ -93,12 +95,12 @@ priv fn unique(choices: [Candidate], doc: heme.Document, index: Index, word: u64
     found
 }
 
-priv struct Resolution {
-    range: heme.Range
-    name: view str
-    choices: Vec<Candidate>
-    chosen: u64
+priv enum Origin {
+    Local { id: u32 }
+    Global { choices: Vec<Candidate>, chosen: u64 }
 }
+
+priv struct Resolution { range: heme.Range, name: view str, origin: Origin }
 
 priv fn resolve(files: Files, ctx: heme.Context, pos: heme.Position, include_end: bool)
     -> Option<Resolution> from { files, ctx } {
@@ -106,15 +108,26 @@ priv fn resolve(files: Files, ctx: heme.Context, pos: heme.Position, include_end
     let index = files.open.get_view(doc.uri())?
     let word = word_at(index, ctx.offset_at(pos)?, include_end)?
     let token = index.tokens[word]
+    let range = doc.range(token.start, token.end)?
     let name = identifier(spelling(doc.text(), token))
+    if token.local != 0 {
+        if index.locals[token.local.to_u64() - 1].ambiguous { return .None }
+        return .Some(Resolution { range, name, origin: .Local { id: token.local } })
+    }
     let choices = candidates(files, ctx.workspace.documents, name)
     let chosen = unique(choices, doc, index, word, .None)?
-    .Some(Resolution { range: doc.range(token.start, token.end)?, name, choices, chosen })
+    .Some(Resolution { range, name, origin: .Global { choices, chosen } })
 }
 
 priv fn hover(mut files: Files, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
     let .Some(hit) = resolve(files, ctx, pos, false) else { return .Empty }
-    let choice = hit.choices[hit.chosen]
+    if hit.origin is .Local { id } {
+        let .Some(index) = files.open.get_view(ctx.document.uri()) else { return .Empty }
+        let text = local_detail(ctx.document.text(), index, index.locals[id.to_u64() - 1])
+        return .Value(heme.Hover { text, range: .Some(hit.range) })
+    }
+    let .Global { choices, chosen } = hit.origin else { return .Empty }
+    let choice = choices[chosen]
     let .Some(doc) = ctx.workspace.documents.get(choice.uri) else { return .Empty }
     let .Some(index) = files.open.get_view(choice.uri) else { return .Empty }
     let text = hover_text(doc, index, choice.item)
@@ -123,28 +136,41 @@ priv fn hover(mut files: Files, ctx: heme.Context, pos: heme.Position) -> heme.A
 
 priv fn definition(mut files: Files, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
     let .Some(hit) = resolve(files, ctx, pos, true) else { return .Empty }
-    let choice = hit.choices[hit.chosen]
-    let .Some(doc) = ctx.workspace.documents.get(choice.uri) else { return .Empty }
-    let .Some(index) = files.open.get_view(choice.uri) else { return .Empty }
-    let token = index.tokens[choice.item.name]
+    let (uri, name) = match hit.origin {
+        .Local { id } => {
+            let .Some(index) = files.open.get_view(ctx.document.uri()) else { return .Empty }
+            (ctx.document.uri(), index.locals[id.to_u64() - 1].name)
+        },
+        .Global { choices, chosen } => (choices[chosen].uri, choices[chosen].item.name),
+    }
+    let .Some(doc) = ctx.workspace.documents.get(uri) else { return .Empty }
+    let .Some(index) = files.open.get_view(uri) else { return .Empty }
+    let token = index.tokens[name]
     let .Some(range) = doc.range(token.start, token.end) else { return .Empty }
     .Value([doc.location(range)])
 }
 
 priv fn references(mut files: Files, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
     let .Some(hit) = resolve(files, ctx, pos, true) else { return .Empty }
-    let choice = hit.choices[hit.chosen]
     let found: Vec<heme.Location> = []
     let docs = ctx.workspace.documents
     for uri in docs.uris() {
+        if hit.origin is .Local { .. } && uri != ctx.document.uri() { continue }
         let .Some(doc) = docs.get(uri) else { continue }
         let .Some(index) = files.open.get_view(uri) else { continue }
         let positions = doc.positions()
         for i in 0..index.tokens.len() {
             let token = index.tokens[i]
-            if !token.word || identifier(spelling(doc.text(), token)) != hit.name { continue }
-            if !include && uri == choice.uri && i == choice.item.name { continue }
-            if unique(hit.choices, doc, index, i, .Some(hit.chosen)).is_none() { continue }
+            match hit.origin {
+                .Local { id } => {
+                    if token.local != id || (!include && token.role is .Binder) { continue }
+                },
+                .Global { choices, chosen } => {
+                    if !token.word || token.local != 0 || identifier(spelling(doc.text(), token)) != hit.name { continue }
+                    if !include && uri == choices[chosen].uri && i == choices[chosen].item.name { continue }
+                    if unique(choices, doc, index, i, .Some(chosen)).is_none() { continue }
+                },
+            }
             if found.len() >= 4096 {
                 return .Error { code: heme.REQUEST_FAILED, message: "More than 4096 references in open files" }
             }

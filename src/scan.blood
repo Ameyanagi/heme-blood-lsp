@@ -9,6 +9,8 @@ priv struct Token {
     depth: u64
     mate: u64 = 0
     word: bool = false
+    role: Role = .Ordinary
+    local: u32 = 0
 }
 
 priv fn spelling(text: str, token: Token) -> view str from { text } {

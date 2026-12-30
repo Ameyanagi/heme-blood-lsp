@@ -1,0 +1,34 @@
+namespace bloodls
+
+// Run Heme's complete unframed request path. Alternate a one-character
+// edit and its undo halfway down a chain of same-name bindings. The
+// initial open and the definition request encoding are outside timing.
+priv fn measure_locals(mut b: std.perf.Bencher, count: u64, editing: bool) -> u64 {
+    let source = "fn f(price: u64) -> u64 {\n"
+    source.push("    let price = price + 1 // 🍵\n".repeat(count))
+    source.push("    price\n}")
+    let server = blood_server()
+    let _ = server.handle(INIT) ?? return 0
+    let _ = server.handle(READY) ?? return 0
+    let _ = server.handle(opened("use", source)) ?? return 0
+    let change = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///use.blood","version":VERSION},"contentChanges":[{"range":{"start":{"line":ROW,"character":24},"end":{"line":ROW,"character":25}},"text":"VALUE"}]}}"#
+        .replace("ROW", "${count / 2}")
+    let lookup = query("definition", "use", count + 1, 6)
+    let version = 1u64
+    let checksum = 0u64
+    while b.step() {
+        let response = if editing {
+            version += 1
+            let value = if version % 2 == 0 { "2" } else { "1" }
+            let request = change.replace("VERSION", "$version").replace("VALUE", value)
+            server.handle(request) ?? return 0
+        } else { server.handle(lookup) ?? return 0 }
+        checksum = checksum.wrapping_add(response[0].len())
+    }
+    checksum
+}
+
+pub fn bench_edit_128(mut b: std.perf.Bencher) -> u64 { measure_locals(mut b, 128, true) }
+pub fn bench_edit_2048(mut b: std.perf.Bencher) -> u64 { measure_locals(mut b, 2048, true) }
+pub fn bench_edit_8192(mut b: std.perf.Bencher) -> u64 { measure_locals(mut b, 8192, true) }
+pub fn bench_definition_8192(mut b: std.perf.Bencher) -> u64 { measure_locals(mut b, 8192, false) }

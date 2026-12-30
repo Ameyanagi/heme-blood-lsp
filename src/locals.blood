@@ -1,0 +1,133 @@
+namespace bloodls
+
+// A binder can be recognizable before there is enough syntax to tell
+// where it takes effect. Such a token has role Binder but no local id.
+// Id zero means unbound. The token cap guarantees every id fits a u32.
+@derive(Copy)
+priv enum Role { Ordinary, Binder, Type, Ignored, Arms }
+
+@derive(Copy)
+priv enum LocalKind { Let, Parameter, Closure, Loop, Pattern }
+
+@derive(Copy)
+priv struct Local {
+    name: u64
+    start: u64
+    end: u64
+    kind: LocalKind
+    annotation: u64 = 0
+    ambiguous: bool = false
+}
+
+priv fn part(text: str, tokens: [Token], i: u64) -> view str from { text } {
+    if i < tokens.len() { spelling(text, tokens[i]) } else { "" }
+}
+
+priv fn after_group(tokens: [Token], i: u64) -> u64 {
+    if tokens[i].mate > 0 { tokens[i].mate + 1 } else { i + 1 }
+}
+
+priv fn local_detail(text: str, index: Index, local: Local) -> str {
+    let name = index.tokens[local.name]
+    let end = if local.annotation > name.end && local.annotation - name.start <= 256 {
+        local.annotation
+    } else { name.end }
+    let label: view str = text[name.start..end]
+    match local.kind {
+        .Let => "let $label",
+        .Parameter => label.to_owned(),
+        .Closure => "closure parameter $label",
+        .Loop => "loop variable $label",
+        .Pattern => "pattern binding $label",
+    }
+}
+
+priv fn name_at(text: str, tokens: [Token], word: u64) -> view str from { text } {
+    identifier(spelling(text, tokens[word]))
+}
+
+// A bare value may be a local. Never turn a type, named argument,
+// constructor field label, qualified member or attribute into a local.
+priv fn local_operand(text: str, tokens: [Token], i: u64) -> bool {
+    if !(tokens[i].role is .Ordinary) || part(text, tokens, i + 1) == ":" { return false }
+    if i == 0 { return true }
+    match spelling(text, tokens[i - 1]) {
+        "." | "@" | "fn" | "struct" | "enum" => false,
+        _ => true,
+    }
+}
+
+// Resolve once in source order. Keep one stack per spelling. Expired
+// bindings are removed lazily so even a long sequence of same-name
+// declarations costs at most one push and one pop per declaration.
+priv fn link_locals(text: str, mut tokens: [Token], mut locals: Vec<Local>) {
+    if locals.is_empty() { return }
+    locals.sort_by_key(|binding| { binding.start })
+    let parent = Vec.filled<u32>(locals.len(), 0)
+    let top = Map.new<str, u32>()
+    let next = 0u64
+    // One final event handles a last let in an unclosed block.
+    for i in 0..(tokens.len() + 1) {
+        while next < locals.len() && locals[next].start <= i {
+            let local = locals[next]
+            let name = name_at(text, tokens, local.name)
+            let id = (next + 1).to_u32()
+            let prev = top.get_cloned_str(name) ?? 0u32
+            parent[next] = prev
+            // Repeated names in one pattern cannot be disambiguated.
+            if prev > 0 && locals[prev.to_u64() - 1].start == local.start {
+                locals[prev.to_u64() - 1].ambiguous = true
+                locals[next].ambiguous = true
+            }
+            top.insert_str_view(name, id)
+            tokens[local.name].local = id
+            next += 1
+        }
+        if i == tokens.len() || !tokens[i].word || !local_operand(text, tokens, i) { continue }
+        let name = name_at(text, tokens, i)
+        let .Some(head) = top.get_cloned_str(name) else { continue }
+        let id = head
+        while id != 0 && locals[id.to_u64() - 1].end <= i { id = parent[id.to_u64() - 1] }
+        if id != head { top.insert_str_view(name, id) }
+        tokens[i].local = id
+    }
+}
+
+// Matched groups set hard limits even while surrounding code is incomplete.
+priv fn bind_locals(text: str, mut tokens: [Token], items: [Item]) -> Vec<Local> {
+    let locals: Vec<Local> = []
+    for item in items {
+        if item.kind is .Function | .Method | .Layer {
+            parameters(text, mut tokens, mut locals, item)
+        }
+    }
+    let ends: Vec<u64> = []
+    for i in 0..tokens.len() {
+        while !ends.is_empty() && i >= ends[ends.len() - 1] { ends.truncate(ends.len() - 1) }
+        let end = if ends.is_empty() { tokens.len() } else { ends[ends.len() - 1] }
+        let token = tokens[i]
+        if token.mate > 0 { ends.push(token.mate) }
+        if token.role is .Type | .Arms | .Ignored | .Binder { continue }
+        let piece = spelling(text, token)
+        if i > 0 && part(text, tokens, i - 1) == "." { continue }
+        match piece {
+            "fn" if token.depth == 1 && i + 1 < end && tokens[i + 1].word => {
+                // Member functions have no Outline entry. Reuse the same
+                // signature and block boundaries to isolate their parameters.
+                let name = i + 1
+                let (signature_end, stop) = extent(text, tokens[..end], name, .Method)
+                let member = Item { kind: .Method, name, start: token.start, signature_end, end: stop, hidden: true }
+                parameters(text, mut tokens, mut locals, member)
+            },
+            "let" | "for" => statement_binding(text, mut tokens, mut locals, i, end),
+            "loop" => loop_state(text, mut tokens, mut locals, i, end),
+            "match" | "catch" => match_bindings(text, mut tokens, mut locals, i, end),
+            "if" | "while" => condition_bindings(text, mut tokens, mut locals, i, end),
+            "{" => block_bindings(text, mut tokens, mut locals, i, end),
+            "|" => pipe_bindings(text, mut tokens, mut locals, i, end),
+            _ => (),
+        }
+    }
+    link_locals(text, mut tokens, mut locals)
+    locals
+}

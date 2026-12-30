@@ -1,0 +1,177 @@
+namespace bloodls
+
+// In an “is” condition a brace may contain record fields or start the
+// branch. Require a following branch or boolean operator to take fields.
+priv fn fields_follow(text: str, tokens: [Token], open: u64, end: u64) -> bool {
+    let close = tokens[open].mate
+    if close == 0 || close + 1 >= end { return false }
+    match part(text, tokens, close + 1) {
+        "{" | "&" | "|" => true,
+        _ => false,
+    }
+}
+
+priv fn pattern_end(text: str, tokens: [Token], start: u64, end: u64, condition: bool) -> u64 {
+    let i = start
+    let bound = std.num.min(end, start + HEADER_LIMIT)
+    while i < bound {
+        let piece = part(text, tokens, i)
+        if piece == "." || piece == "-" { i += 1 }
+        if i >= bound { return i }
+        if tokens[i].word {
+            i += 1
+            while i + 1 < bound && part(text, tokens, i) == "." && tokens[i + 1].word &&
+                tokens[i - 1].end == tokens[i].start { i += 2 }
+        } else if part(text, tokens, i) != "(" { i = after_group(tokens, i) }
+        if i < bound && (part(text, tokens, i) == "(" ||
+            (part(text, tokens, i) == "{" && (!condition || fields_follow(text, tokens, i, end)))) {
+            if tokens[i].mate == 0 {
+                // Keep suppressing incomplete binders without absorbing an
+                // initializer or the next statement into this pattern.
+                i += 1
+                while i < bound {
+                    let p = part(text, tokens, i)
+                    if p == "=" || p == ";" || p == "let" || p == "}" { break }
+                    i += 1
+                }
+                return i
+            }
+            i = after_group(tokens, i)
+        }
+        if i >= bound || part(text, tokens, i) != "|" || part(text, tokens, i + 1) == "|" { break }
+        i += 1
+    }
+    std.num.min(i, end)
+}
+
+// Each bare name inside a pattern is a binding, except for paths, field
+// labels and literals. Iterate the token range to avoid parser recursion
+// on deeply nested tuples. Keep type paths available to ordinary lookup.
+priv fn bind_pattern(text: str, mut tokens: [Token], mut locals: Vec<Local>, first: u64, end: u64,
+    scope: Scope, annotation: u64) {
+    let first_slot = locals.len()
+    let ambiguous = false
+    for name in first..end {
+        let piece = part(text, tokens, name)
+        if piece == "|" { ambiguous = true }
+        if !tokens[name].word || piece == "_" || piece == "true" || piece == "false" || piece == "mut" { continue }
+        let next: view str = if name + 1 < end { part(text, tokens, name + 1) } else { "" }
+        if next == ":" { tokens[name].role = .Ignored; continue }
+        if next == "." || next == "{" || next == "(" || (name > first && part(text, tokens, name - 1) == ".") {
+            tokens[name].role = .Type
+            continue
+        }
+        tokens[name].role = .Binder
+        if scope.start == 0 { continue }
+        let detail = if first + 1 == end { annotation } else { 0u64 }
+        locals.push(Local { name, start: scope.start, end: scope.end, kind: scope.kind, annotation: detail })
+    }
+    // Multiple alternatives may declare one name at several sites.
+    if ambiguous {
+        for j in first_slot..locals.len() { locals[j].ambiguous = true }
+    }
+}
+
+priv fn next_brace(text: str, tokens: [Token], start: u64, end: u64) -> Option<u64> {
+    let i = start
+    for _ in 0..HEADER_LIMIT {
+        if i >= end { break }
+        let piece = part(text, tokens, i)
+        if piece == "{" { return .Some(i) }
+        if piece == ";" || piece == "let" || arrow(text, tokens, i, end, "=") { break }
+        if (piece == "(" || piece == "[") && tokens[i].mate == 0 { break }
+        i = after_group(tokens, i)
+    }
+    .None
+}
+
+priv fn statement_binding(text: str, mut tokens: [Token], mut locals: Vec<Local>, i: u64, end: u64) {
+    let each = part(text, tokens, i) == "for"
+    if each && tokens[i].depth == 0 { return } // impl Trait for Type
+    let first = i + 1
+    if first + 1 < end && part(text, tokens, first) == "assert" &&
+        part(text, tokens, first + 1) != "=" && part(text, tokens, first + 1) != ":" {
+        tokens[first].role = .Ignored
+        first += 1
+    }
+    let obsolete = part(text, tokens, first) == "mut"
+    if obsolete { first += 1 }
+    if first >= end { return }
+    let last = pattern_end(text, tokens, first, end, false)
+    let op = last
+    let annotation = 0u64
+    if op < end && part(text, tokens, op) == ":" {
+        op = type_end(text, mut tokens, op + 1, end)
+        annotation = tokens[op - 1].end
+    }
+    let scope = Scope { start: 0, end, kind: .Let }
+    if each && op < end && part(text, tokens, op) == "in" {
+        tokens[op].role = .Ignored
+        if next_brace(text, tokens, op + 1, end) is .Some(body) && body > op + 1 {
+            scope = Scope { start: body + 1, end: body_end(tokens, body, end), kind: .Loop }
+        }
+    } else if !each && op + 1 < end && part(text, tokens, op) == "=" &&
+        !arrow(text, tokens, op, end, "=") && part(text, tokens, op + 1) != "=" {
+        let stop = expression_end(text, tokens, op + 1, end, .Statement)
+        if stop > op + 1 { scope.start = stop }
+    }
+    // The 0.0.26 parser rejects let mut. Suppress lookup on the binder,
+    // but never invent a valid declaration for that incomplete statement.
+    if obsolete || tokens[i].depth == 0 ||
+        (i > 0 && (part(text, tokens, i - 1) == "if" || part(text, tokens, i - 1) == "while")) { scope.start = 0 }
+    bind_pattern(text, mut tokens, mut locals, first, last, scope, annotation)
+}
+
+priv fn match_bindings(text: str, mut tokens: [Token], mut locals: Vec<Local>, i: u64, end: u64) {
+    let catching = part(text, tokens, i) == "catch"
+    if catching && part(text, tokens, i + 1) != "{" { return }
+    let .Some(open) = next_brace(text, tokens, i + 1, end) else { return }
+    if tokens[open].role is .Arms { return }
+    tokens[open].role = .Arms
+    let close = body_end(tokens, open, end)
+    let first = open + 1
+    while first < close {
+        let last = pattern_end(text, tokens, first, close, false)
+        let head = last
+        if head < close && part(text, tokens, head) == "if" {
+            for _ in 0..HEADER_LIMIT {
+                if head >= close || arrow(text, tokens, head, close, "=") { break }
+                head = after_group(tokens, head)
+            }
+        }
+        if !arrow(text, tokens, head, close, "=") {
+            bind_pattern(text, mut tokens, mut locals, first, last, Scope { start: 0, end: close, kind: .Pattern }, 0)
+            break
+        }
+        let stop = expression_end(text, tokens, head + 2, close, .Arm)
+        bind_pattern(text, mut tokens, mut locals, first, last, Scope { start: last, end: stop, kind: .Pattern }, 0)
+        first = stop
+        if first < close && part(text, tokens, first) == "," { first += 1 }
+    }
+}
+
+priv fn condition_bindings(text: str, mut tokens: [Token], mut locals: Vec<Local>, i: u64, end: u64) {
+    let patterns: Vec<(u64, u64)> = []
+    let at = i + 1
+    let stop = 0u64
+    let disjunction = false
+    for _ in 0..HEADER_LIMIT {
+        if at >= end { break }
+        let piece = part(text, tokens, at)
+        if piece == "{" { stop = body_end(tokens, at, end); break }
+        if arrow(text, tokens, at, end, "=") || piece == ";" || piece == "let" { break }
+        if piece == "|" && part(text, tokens, at + 1) == "|" { disjunction = true }
+        if piece == "is" && at > i + 1 && part(text, tokens, at - 1) != "." && at + 1 < end {
+            let first = at + 1
+            let last = pattern_end(text, tokens, first, end, true)
+            if last <= first { break }
+            tokens[at].role = .Ignored
+            patterns.push((first, last))
+            at = last
+        } else { at = after_group(tokens, at) }
+    }
+    for (first, last) in patterns {
+        let start = if stop > 0 && !disjunction { last } else { 0u64 }
+        bind_pattern(text, mut tokens, mut locals, first, last, Scope { start, end: stop, kind: .Pattern }, 0)
+    }
+}

@@ -72,6 +72,9 @@ Blood**.
 6. In `examples/providers.blood`, use F12 on `Fixed` in `Price.Fixed(150)`,
    `DefaultPricing` in the `provide` block, or the `with_price` call
    followed by a closure.
+7. In `order.blood`, use F12 on `total +=` to jump to the local variable.
+   In `receipt.blood`, find references to `item` in `item.price`. The results
+   stay inside `subtotal` even though `receipt` has its own `item`.
 
 To try the built extension without installing it, run this after packaging.
 
@@ -97,9 +100,9 @@ while creating Blood's local package receipt.
 | Feature | Behavior |
 | --- | --- |
 | Outline | Top-level functions, `T.f` methods, structs, enums, traits, type aliases, constants, services, layers and bundles |
-| Hover | Declaration header and the first 12 attached `///` lines, including docs above attributes |
-| Definition and references | Unique matches across open files, respecting namespace sections, explicit paths and file-private companion methods, layers and bundles |
-| Completion | Visible declarations matching an identifier prefix, plus explicit paths such as `Line.`. The edit replaces the whole identifier. |
+| Hover | Local binding with a written annotation when available, or a declaration header and up to 12 attached `///` lines |
+| Definition and references | Local bindings within a document and unique declarations across open files, respecting namespace sections and explicit paths |
+| Completion | Matching local variables and visible declarations, plus explicit paths such as `Line.`. The edit replaces the whole identifier. |
 | Diagnostics | Unmatched or mismatched `()`, `[]`, `{}` and unclosed literals, with negotiated UTF-8, UTF-16 or UTF-32 coordinates |
 
 The scanner follows [Blood's language guide](https://github.com/anomalyco/blood/blob/v0.0.26/docs/guide/language.md)
@@ -131,6 +134,23 @@ Generic parameters on top-level functions, methods, structs, enums and
 traits hide matching bare names within that declaration. An explicit
 namespace path still finds the top-level declaration.
 
+Each document has its own table of local bindings. It covers function
+and layer parameters, ordinary `let` statements, tuples, record patterns,
+variant payloads, simple closures, `for` and `loop` variables, match arms
+and guards, and direct `if` or `while` tests using `is`. For example, the
+right-hand `price` in `let price = price + 1` refers to the outer binding.
+The new binding applies after the initializer and any `else` block. An
+inner declaration hides a matching outer name until its scope ends.
+Suggestions stay quiet at recognized binding sites, including partially
+typed patterns and the [retired `let mut` syntax](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/syntax/parse/control.blood).
+
+Binding recognition is conservative. Duplicate names in one pattern and
+alternatives separated by `|` do not provide a unique target. Complex
+conditions, unusual line continuations, unbalanced input and long
+headers may give incomplete or incorrect results. Pattern and type
+lookahead is limited to 256 tokens and initializer scans to 1,024 steps.
+A matched group takes one step in an initializer.
+
 The server recognizes [layer and bundle declarations](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/syntax/parse/item.blood),
 including the legacy `layer Name = { ... }` spelling for bundles. Layer
 members and service operations do not have separate Outline entries.
@@ -144,7 +164,7 @@ can be missed.
 
 This is a lexical approximation. Passing a function as a value may
 produce no result. The server doesn't infer receivers for
-`some_variable.f()`, navigate to local bindings or generic parameters,
+`some_variable.f()`, navigate to generic parameters,
 expand macros, or distinguish two packages using the same namespace.
 Shadowing can cause incorrect matches. Multiple visible
 declarations with the same name are omitted from navigation and suggestions.
@@ -165,6 +185,7 @@ blood test --frozen --engine native
 blood test --frozen --engine vm
 blood test --frozen --engine vm --tag property --fuzz 256
 blood lint --frozen
+blood bench --frozen --samples=5 --warmup-ms=20 --min-ms=50
 scripts/package.sh
 scripts/test-vscode.sh
 ```

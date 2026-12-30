@@ -173,6 +173,21 @@ async function testFiles(extension) {
   }
   const refs = await run('Reference', order.uri, call)
   assert.equal(refs.length, 3, 'declaration and two calls, excluding comments')
+  const local = position(order, 'total +=', 2)
+  const localTarget = await run('Definition', order.uri, local)
+  assert.equal(localTarget.length, 1)
+  const variable = localTarget[0].targetSelectionRange || localTarget[0].range
+  assert.ok(variable.start.isEqual(position(order, 'let total', 4)))
+  assert.equal(order.getText(variable), 'total')
+  assert.equal((await run('Reference', order.uri, local)).length, 3)
+  const locals = (await run('CompletionItem', order.uri, local)).items
+  assert.ok(locals.some(item => item.label === 'total' && item.detail === 'let total: u64'))
+  const binding = (await run('CompletionItem', order.uri, position(order, 'let total', 6))).items
+  assert.ok(!binding.some(item => item.detail === 'let total: u64'), 'no server suggestions at a binding')
+  const parameter = position(receipt, 'item.price', 2)
+  const [definition] = await run('Definition', receipt.uri, parameter)
+  assert.ok((definition.targetSelectionRange || definition.range).start.isEqual(position(receipt, 'item: Line')))
+  assert.equal((await run('Reference', receipt.uri, parameter)).length, 3, 'ignore the other item in receipt()')
   const symbols = await run('DocumentSymbol', receipt.uri)
   assert.deepEqual(symbols.map(s => s.name), ['Line', 'subtotal', 'receipt'])
   assert.equal(receipt.getText(symbols[1].selectionRange), 'subtotal')

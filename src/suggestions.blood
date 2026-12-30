@@ -59,6 +59,17 @@ priv fn prompt(text: str, index: Index, offset: u64) -> Option<(u64, u64, u64)> 
     .Some((after, offset, offset))
 }
 
+priv fn suggestion(move name: str, prefix: str, kind: heme.CompletionKind, move detail: str,
+    range: heme.Range) -> heme.CompletionItem from {} {
+    let id = identifier(name)
+    let filter_text: Option<str> = if name.starts_with(prefix) { .None }
+        else if prefix.starts_with("r#") { .Some("r#$id") } else { .Some(id.to_owned()) }
+    heme.CompletionItem {
+        label: name.clone(), kind, filter_text, detail: .Some(move detail)
+        text_edit: .Some(heme.TextEdit { range, new_text: move name })
+    }
+}
+
 priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
     _trigger: heme.CompletionTrigger) -> heme.Answer<heme.CompletionList> {
     let doc = ctx.document
@@ -74,6 +85,25 @@ priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
     let seen = Set.new<str>()
     let duplicates = Set.new<str>()
     let more = false
+    // Ascending visibility starts put the nearest binding last. Its
+    // spelling hides both earlier locals and same-name declarations.
+    let bound = Set.new<str>()
+    if path.is_empty() && word < index.tokens.len() && local_operand(doc.text(), index.tokens, word) {
+        let n = std.slice.partition_point(index.locals, |local| { local.start <= word })
+        while n > 0 {
+            n -= 1
+            let local = index.locals[n]
+            if local.end <= word { continue }
+            let name = spelling(doc.text(), index.tokens[local.name])
+            let id = identifier(name)
+            if !name.starts_with(prefix) && !id.starts_with(key) { continue }
+            if bound.contains(id) { continue }
+            let _ = bound.insert(id.to_owned())
+            if local.ambiguous { continue }
+            if items.len() >= 128 { more = true; break }
+            items.push(suggestion(name.to_owned(), prefix, .Variable, local_detail(doc.text(), index, local), range))
+        }
+    }
     let docs = ctx.workspace.documents
     for uri in docs.uris() {
         let .Some(source) = docs.get(uri) else { continue }
@@ -82,7 +112,7 @@ priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
             let name = spelling(source.text(), other.tokens[item.name])
             let id = identifier(name)
             if !name.starts_with(prefix) && !id.starts_with(key) { continue }
-            if path.is_empty() && shadowed(index, offset, id) { continue }
+            if bound.contains(id) || (path.is_empty() && shadowed(index, offset, id)) { continue }
             if !visible(site, uri, binding_module(other, item), owner(other, item), item) { continue }
             if seen.contains(id) {
                 let _ = duplicates.insert(id.to_owned())
@@ -91,12 +121,7 @@ priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
             if items.len() >= 128 { more = true; continue }
             let _ = seen.insert(id.to_owned())
             let (_, kind) = kinds(item.kind)
-            let filter_text: Option<str> = if name.starts_with(prefix) { .None }
-                else if prefix.starts_with("r#") { .Some("r#$id") } else { .Some(id.to_owned()) }
-            items.push(heme.CompletionItem {
-                label: name.to_owned(), kind, filter_text, detail: .Some(signature(source.text(), item))
-                text_edit: .Some(heme.TextEdit { range, new_text: name.to_owned() })
-            })
+            items.push(suggestion(name.to_owned(), prefix, kind, signature(source.text(), item), range))
         }
     }
     items.retain(|item| { !duplicates.contains(identifier(item.label)) })

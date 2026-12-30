@@ -26,6 +26,7 @@ priv struct Index {
     items: Vec<Item> = []
     prefixes: Vec<Prefix> = []
     generics: Vec<GenericScope> = []
+    locals: Vec<Local> = []
 }
 
 priv fn kind_of(keyword: str) -> Option<Kind> {
@@ -133,6 +134,7 @@ priv fn enclosing_item(index: Index, at: u64) -> Option<Item> {
 // can still contain actual references such as Payload(Node).
 priv fn is_label(text: str, index: Index, word: u64) -> bool {
     let token = index.tokens[word]
+    if token.role is .Binder | .Ignored { return true }
     if word > 0 && spelling(text, index.tokens[word - 1]) == "@" { return true }
     if token.depth == 0 {
         // A contextual modifier or keyword is not a use of an identically
@@ -221,7 +223,7 @@ priv fn extent(text: str, tokens: [Token], name: u64, kind: Kind) -> (u64, u64) 
     while i < tokens.len() {
         let current = tokens[i]
         let part = spelling(text, current)
-        if current.depth == 0 {
+        if current.depth == tokens[name].depth {
             if begins_item(text, tokens, i) { break }
             if kind is .Constant || kind is .Alias {
                 if kind is .Constant && part == "=" && header.is_none() { header = .Some(last) }
@@ -293,7 +295,8 @@ priv fn build_index(doc: heme.Document, mut diagnostics: Vec<heme.Diagnostic>) -
         items.push(item)
         through = end
     }
-    Index { tokens, sections, items, prefixes, generics }
+    let locals = bind_locals(text, mut tokens, items)
+    Index { tokens, sections, items, prefixes, generics, locals }
 }
 
 priv fn signature(text: str, item: Item) -> str {

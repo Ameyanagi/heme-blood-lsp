@@ -1,0 +1,158 @@
+namespace bloodls
+
+// Count top-level tokens while skipping balanced groups. Limit lookahead
+// through damaged headers and unterminated expressions.
+priv const HEADER_LIMIT: u64 = 256
+
+priv fn body_end(tokens: [Token], open: u64, end: u64) -> u64 {
+    if tokens[open].mate == 0 { end } else { std.num.min(end, tokens[open].mate) }
+}
+
+// A newline ends a statement unless an operator still needs an operand
+// or the next line continues the expression.
+priv fn continues_line(text: str, tokens: [Token], i: u64) -> bool {
+    match part(text, tokens, i - 1) {
+        "." | "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "=" | "!" |
+        "let" | "if" | "match" | "else" | "move" | "mut" => return true,
+        _ => (),
+    }
+    match part(text, tokens, i) {
+        "." | "?" | "else" | "catch" => true,
+        "&" | "|" => part(text, tokens, i) == part(text, tokens, i + 1),
+        _ => false,
+    }
+}
+
+@derive(Copy)
+priv enum Expression { Statement, Argument, Arm }
+
+priv fn expression_end(text: str, tokens: [Token], start: u64, end: u64, mode: Expression) -> u64 {
+    let i = start
+    let steps = 0u64
+    let pending_body = false
+    while i < end {
+        let piece = spelling(text, tokens[i])
+        if piece == ";" || (piece == "," && !(mode is .Statement)) { return i }
+        if i > start && line_break(text, tokens[i - 1].end, tokens[i].start) {
+            if mode is .Arm && piece == "." {
+                let tail = pattern_end(text, tokens, i, end, false)
+                if part(text, tokens, tail) == "if" || arrow(text, tokens, tail, end, "=") { return i }
+            }
+            if !(pending_body && piece == "{") && !continues_line(text, tokens, i) { return i }
+        }
+        match piece {
+            "if" | "while" | "match" | "for" | "loop" | "else" => pending_body = true,
+            "{" => pending_body = false,
+            _ => (),
+        }
+        if tokens[i].mate == 0 && (piece == "(" || piece == "[" || piece == "{") { return end }
+        i = after_group(tokens, i)
+        steps += 1
+        if steps > 1024 { return end }
+    }
+    end
+}
+
+// Type argument commas and the pipes of function types do not introduce
+// new parameters. Exclude all type words from local value resolution.
+priv fn type_end(text: str, mut tokens: [Token], start: u64, end: u64) -> u64 {
+    let angle = 0u64
+    let pipe = false
+    let i = start
+    let bound = std.num.min(end, start + HEADER_LIMIT)
+    while i < bound {
+        let piece = spelling(text, tokens[i])
+        if angle == 0 && !pipe {
+            if piece == "," || piece == "=" || piece == "in" || piece == ";" { break }
+            if i > start && tokens[i].word && line_break(text, tokens[i - 1].end, tokens[i].start) &&
+                (part(text, tokens, i + 1) == ":" || piece == "mut" || piece == "move") { break }
+        }
+        if piece == "<" { angle += 1 }
+        if piece == ">" && angle > 0 && part(text, tokens, i - 1) != "-" { angle -= 1 }
+        if piece == "|" && angle == 0 { pipe = !pipe }
+        let next = std.num.min(bound, after_group(tokens, i))
+        for j in i..next { tokens[j].role = .Type }
+        i = next
+    }
+    i
+}
+
+@derive(Copy)
+priv struct Scope { start: u64, end: u64, kind: LocalKind }
+
+// Functions, layer constructors, loop state and closures all take named
+// parameters. Default expressions and loop initializers see the outer scope.
+priv fn parameter_list(text: str, mut tokens: [Token], mut locals: Vec<Local>,
+    first: u64, end: u64, scope: Scope) {
+    let i = first
+    while i < end {
+        if spelling(text, tokens[i]) == "@" && i + 1 < end && tokens[i + 1].word {
+            i = path_leaf(text, tokens, i + 1) + 1
+            if i < end && spelling(text, tokens[i]) == "(" { i = after_group(tokens, i) }
+            continue
+        }
+        let marker = spelling(text, tokens[i])
+        if (marker == "mut" || marker == "move" || marker == "view") && i + 1 < end && tokens[i + 1].word { i += 1 }
+        if !tokens[i].word { break }
+        let name = i
+        tokens[name].role = .Binder
+        i += 1
+        let typed = i < end && part(text, tokens, i) == ":"
+        let annotation = 0u64
+        if typed {
+            let start = i + 1
+            i = type_end(text, mut tokens, start, end)
+            if i == start { break }
+            annotation = tokens[i - 1].end
+        } else if scope.kind is .Parameter { break }
+        if i < end && part(text, tokens, i) == "=" {
+            if scope.kind is .Closure { break }
+            i = expression_end(text, tokens, i + 1, end, .Argument)
+        } else if scope.kind is .Loop { break }
+        if i < end && part(text, tokens, i) != "," && !line_break(text, tokens[i - 1].end, tokens[i].start) {
+            break
+        }
+        if scope.start > 0 && part(text, tokens, name) != "_" {
+            locals.push(Local { name, start: scope.start, end: scope.end, kind: scope.kind, annotation })
+        }
+        if i < end && part(text, tokens, i) == "," { i += 1 }
+    }
+}
+
+priv fn parameters(text: str, mut tokens: [Token], mut locals: Vec<Local>, item: Item) {
+    let end = std.slice.partition_point(tokens, |token| { token.start < item.end })
+    let open = item.name + 1
+    if part(text, tokens, open) == "<" {
+        let angle = 1u64
+        open += 1
+        while open < end && angle != 0 && tokens[open].start < item.signature_end {
+            let piece = spelling(text, tokens[open])
+            if piece == "<" { angle += 1 }
+            if piece == ">" && part(text, tokens, open - 1) != "-" { angle -= 1 }
+            open = after_group(tokens, open)
+        }
+    }
+    if open >= end || part(text, tokens, open) != "(" { return }
+    let close = body_end(tokens, open, end)
+    let start = if close < end && part(text, tokens, close) == ")" { close + 1 } else { 0u64 }
+    parameter_list(text, mut tokens, mut locals, open + 1, close, Scope { start, end, kind: .Parameter })
+    if start == 0 { return }
+    for i in start..end {
+        if tokens[i].start >= item.signature_end { break }
+        let piece = spelling(text, tokens[i])
+        if piece == "requires" || piece == "ensures" || piece == "from" || piece == "needs" || piece == "fails" { break }
+        tokens[i].role = .Type
+    }
+}
+
+priv fn loop_state(text: str, mut tokens: [Token], mut locals: Vec<Local>, i: u64, end: u64) {
+    let open = i + 1
+    if open >= end || part(text, tokens, open) != "(" { return }
+    let close = body_end(tokens, open, end)
+    let body = close + 1
+    let complete = body < end && part(text, tokens, close) == ")" && part(text, tokens, body) == "{"
+    let scope = if complete {
+        Scope { start: body + 1, end: body_end(tokens, body, end), kind: .Loop }
+    } else { Scope { start: 0, end, kind: .Loop } }
+    parameter_list(text, mut tokens, mut locals, open + 1, close, scope)
+}

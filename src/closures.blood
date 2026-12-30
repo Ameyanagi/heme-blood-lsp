@@ -55,21 +55,58 @@ priv fn binders_end(text: str, tokens: [Token], start: u64, end: u64) -> Option<
     .Some(i)
 }
 
+// Both call recognition and parameter binding use the same header.
+priv fn block_header(text: str, tokens: [Token], open: u64, limit: u64) -> Option<(u64, u64, u64)> {
+    let end = std.num.min(limit, open + 65)
+    let i = open + 1
+    let first = i
+    let last = first
+    if i < end && spelling(text, tokens[i]) == "(" {
+        let close = tokens[i].mate
+        if close == 0 || close >= end || binders_end(text, tokens, i + 1, close) != .Some(close) { return .None }
+        if !arrow(text, tokens, close + 1, end, "-") { return .None }
+        first = i + 1
+        last = close
+        i = annotation_end(text, tokens, close + 3, end)?
+    } else {
+        i = binders_end(text, tokens, i, end)?
+        last = i
+    }
+    if arrow(text, tokens, i, end, "=") { .Some((first, last, i + 2)) } else { .None }
+}
+
 priv fn closure_call(text: str, tokens: [Token], word: u64) -> bool {
     let open = word + 1
     if open >= tokens.len() || spelling(text, tokens[open]) != "{" { return false }
     let brace = tokens[open]
     if brace.mate == 0 || spelling(text, tokens[brace.mate]) != "}" ||
         line_break(text, tokens[word].end, brace.start) { return false }
-    let end = std.num.min(brace.mate, open + 65)
-    let i = open + 1
-    if i < end && spelling(text, tokens[i]) == "(" {
-        let close = tokens[i].mate
-        if close == 0 || close >= end || binders_end(text, tokens, i + 1, close) != .Some(close) { return false }
-        if !arrow(text, tokens, close + 1, end, "-") { return false }
-        i = annotation_end(text, tokens, close + 3, end) ?? return false
-    } else {
-        i = binders_end(text, tokens, i, end) ?? return false
+    block_header(text, tokens, open, brace.mate).is_some() && closure_context(text, tokens, word)
+}
+
+priv fn block_bindings(text: str, mut tokens: [Token], mut locals: Vec<Local>, open: u64, end: u64) {
+    let close = body_end(tokens, open, end)
+    let .Some((first, last, start)) = block_header(text, tokens, open, close) else { return }
+    parameter_list(text, mut tokens, mut locals, first, last, Scope { start, end: close, kind: .Closure })
+}
+
+priv fn pipe_bindings(text: str, mut tokens: [Token], mut locals: Vec<Local>, open: u64, end: u64) {
+    if open > 0 {
+        match part(text, tokens, open - 1) {
+            "(" | "," | "=" | "{" | "[" | "return" | "ensures" | ">" => (),
+            _ => return,
+        }
     }
-    arrow(text, tokens, i, end, "=") && closure_context(text, tokens, word)
+    let limit = std.num.min(end, open + 65)
+    let .Some(close) = binders_end(text, tokens, open + 1, limit) else { return }
+    if close <= open + 1 || close >= limit || part(text, tokens, close) != "|" { return }
+    let start = close + 1
+    if arrow(text, tokens, start, limit, "-") {
+        start = annotation_end(text, tokens, start + 2, limit) ?? return
+    }
+    if start >= end { return }
+    let stop = if part(text, tokens, start) == "{" {
+        body_end(tokens, start, end)
+    } else { expression_end(text, tokens, start, end, .Argument) }
+    parameter_list(text, mut tokens, mut locals, open + 1, close, Scope { start, end: stop, kind: .Closure })
 }

@@ -72,7 +72,8 @@ test "unmatched closers and missing closers have separate codes and bounded outp
 test "malformed edits keep token, declaration and diagnostic spans in the document" (seed: u64, mut t: std.Tape) {
     let parts = ["fn ", "struct ", "r#fn", "a", "0", ".", " ", "//", "\r", "\n", "\r\n", "🩸", "猫",
         "}", "(", "]", "{", "[", ")", "$${", "\"", "\\", "'", "r##\"", "\"##", "$$", "$$$$",
-        "type ", "layer ", "service ", "requires ", "match ", "T", ":", "<", ">", ",", "=>"]
+        "type ", "layer ", "service ", "requires ", "match ", "T", ":", "<", ">", ",", "=>",
+        "let ", "if ", "is ", "while ", "for ", "in ", "mut ", "move ", "loop ", "|", "=", ".Some(", ";"]
     let source = "namespace demo\n"
     for _ in 0..(1 + t.pick(120)) { source.push(parts[t.pick(parts.len())]) }
     let doc = sample(source)
@@ -85,6 +86,13 @@ test "malformed edits keep token, declaration and diagnostic spans in the docume
         assert token.end > token.start
         assert doc.range(token.start, token.end).is_some()
         assert token.mate == 0 || (token.mate > i && token.mate < index.tokens.len())
+        if token.local > 0 {
+            let local = index.locals[token.local.to_u64() - 1]
+            assert token.word && local.start <= local.end && local.end <= index.tokens.len()
+            assert local.name < local.start && index.tokens[local.name].role is .Binder
+            assert name_at(source, index.tokens, i) == name_at(source, index.tokens, local.name)
+            assert local.name == i || (local.start <= i && i < local.end)
+        }
         if token.word {
             let _ = closure_call(source, index.tokens, i)
             let _ = qualifier(source, index, i)
