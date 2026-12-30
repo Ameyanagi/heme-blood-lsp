@@ -304,3 +304,34 @@ test "balanced random interpolation preserves word counts and matched token orde
     }
     assert seen == count && last == source.len()
 }
+
+test "extra closers preserve enclosing block ranges and generic scope" {
+    for extra in [")", "]"] {
+        let text = "struct T {}\nfn wrap<T>(x: T) -> T {\n    let y = id(x)$extra\n    let z: T = y\n    fn inner() {}\n    z\n}\nfn next() {}"
+        let d: Vec<heme.Diagnostic> = []
+        let index = build_index(sample(text), mut d)
+        assert d.len() == 1 && d[0].code == .Some("mismatch")
+        assert d[0].range.start.line == 2 && d[0].related_information[0].location.range.start.line == 1
+        assert index.items.len() == 3
+        let body = index.items[1]
+        assert text[body.start..body.end].ends_with("z\n}")
+        assert shadowed(index, body.end - 2, "T")
+        assert display_name(text, index, index.items[2]) == "next"
+    }
+}
+
+test "extra closers inside interpolated blocks leave their real brace paired" {
+    let source = r##"fn f() { "${if ready { value] } else { other }}" }
+fn next() {}"##
+    let d: Vec<heme.Diagnostic> = []
+    let index = build_index(sample(source), mut d)
+    assert d.len() == 1 && d[0].code == .Some("mismatch")
+    assert index.items.len() == 2 && signature(source, index.items[1]) == "fn next()"
+    let braces = 0u64
+    for token in index.tokens {
+        if spelling(source, token) != "{" { continue }
+        assert token.mate > 0 && spelling(source, index.tokens[token.mate]) == "}"
+        braces += 1
+    }
+    assert braces == 4
+}

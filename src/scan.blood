@@ -201,6 +201,9 @@ priv fn close_group(doc: heme.Document, mut scanner: Scanner, mut diagnostics: V
     if bytes[at] != expected {
         let wanted = std.text.from_scalar(expected.to_u32())
         problem(doc, mut diagnostics, at, "mismatch", "Expected '$wanted' here", .Some(open.start))
+        // A stray ) or ] must not terminate the surrounding block or let
+        // its remaining statements escape into the enclosing scope.
+        if expected == '}' { return }
         // Recover a block boundary after missing ) or ]. For an extra
         // closer before the last brace, retain the original stack order.
         if bytes[at] == '}' && frame.braces > 0 {
