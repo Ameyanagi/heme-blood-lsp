@@ -3,7 +3,6 @@ const path = require('node:path')
 const vscode = require('vscode')
 
 const local = uri => uri.scheme === 'file' && !uri.authority && !uri.query && !uri.fragment
-const folder = uri => vscode.workspace.getWorkspaceFolder(uri)?.uri
 const matchesTab = (tab, uri) => tab?.input instanceof vscode.TabInputText &&
   tab.input.uri.toString() === uri.toString()
 
@@ -22,16 +21,21 @@ async function smallRegularFile(root, relative, current) {
 
 // Restored tabs may lack a TextDocument until focus. Each editor group has
 // a separate, finite budget per workspace folder, shared across refocuses.
-function restoreTabs(context, language) {
-  const { window, workspace } = vscode
+function restoreTabs(context, language, { window, workspace } = vscode) {
+  const folder = uri => workspace.getWorkspaceFolder(uri)?.uri
   const groups = new WeakMap()
   let active
 
-  function prepare() {
+  function sourceFor(group) {
     const source = window.activeTextEditor?.document
+    if (source?.languageId !== language || source.isClosed || !local(source.uri)) return
+    if (window.tabGroups.activeTabGroup === group && matchesTab(group.activeTab, source.uri)) return source
+  }
+
+  function prepare() {
     const group = window.tabGroups.activeTabGroup
-    if (source?.languageId !== language || !local(source.uri)) return
-    if (!matchesTab(group.activeTab, source.uri)) return
+    const source = sourceFor(group)
+    if (!source) return
     const root = folder(source.uri)
     if (!root || !local(root)) return
     const key = root.toString()
@@ -46,9 +50,13 @@ function restoreTabs(context, language) {
     const pending = []
     let priming = true
     async function load(tab, uri, relative) {
-      const current = () => priming && !source.isClosed && window.activeTextEditor?.document === source &&
-        window.tabGroups.activeTabGroup === group && matchesTab(group.activeTab, source.uri) &&
-        group.tabs.includes(tab) && matchesTab(tab, uri) && inFolder(source.uri) && inFolder(uri)
+      // A second eligible editor in this group and folder may already
+      // be waiting for the same load when the first lstat finishes.
+      const current = () => {
+        const focused = sourceFor(group)
+        return priming && focused && inFolder(focused.uri) && inFolder(uri) &&
+          group.tabs.includes(tab) && matchesTab(tab, uri)
+      }
       const safe = await smallRegularFile(root.fsPath, relative, current)
       if (!current()) {
         // Focus changed before a read. Let the next visit try the tab.

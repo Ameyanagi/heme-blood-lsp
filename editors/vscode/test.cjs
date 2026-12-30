@@ -193,6 +193,78 @@ async function testModes(extension, plain) {
   }
 }
 
+// Drive the installed adapter between the first lstat and its continuation.
+// Two already-loaded editors share a third tab that has no document yet.
+async function testPendingTab(extension, source, peer) {
+  const { restoreTabs } = require(path.join(extension.extensionPath, 'tabs.cjs'))
+  const focus = new vscode.EventEmitter()
+  const changes = new vscode.EventEmitter()
+  const cancel = new vscode.CancellationTokenSource()
+  const group = {}
+  const tab = uri => ({ group, input: new vscode.TabInputText(uri) })
+  const target = tab(vscode.Uri.file(path.join(fixtures, 'project/receipt.blood')))
+  group.tabs = [tab(source.uri), tab(peer.uri), target]
+  group.activeTab = group.tabs[0]
+  const window = {
+    activeTextEditor: { document: source },
+    tabGroups: { activeTabGroup: group, onDidChangeTabs: changes.event },
+    onDidChangeActiveTextEditor: focus.event
+  }
+  const opened = []
+  const workspace = {
+    textDocuments: [source, peer],
+    getWorkspaceFolder: uri => vscode.workspace.getWorkspaceFolder(uri),
+    async openTextDocument(uri) { opened.push(uri.fsPath) }
+  }
+  const select = (document, activeTab) => {
+    window.activeTextEditor = { document }
+    group.activeTab = activeTab
+    focus.fire(window.activeTextEditor)
+  }
+  const subscriptions = [focus, changes, cancel]
+  try {
+    const { prepare, middleware } = restoreTabs({ subscriptions }, 'heme-blood', { window, workspace })
+    const closed = prepare()
+    group.tabs.pop()
+    await closed
+    assert.deepEqual(opened, [], 'a closed tab must stay unloaded')
+
+    group.tabs.push(target)
+    changes.fire({ opened: [target] })
+    const interrupted = prepare()
+    select({ languageId: 'plaintext', uri: peer.uri }, group.tabs[1])
+    await interrupted
+    assert.deepEqual(opened, [], 'a different language cannot inherit pending work')
+
+    const outside = tab(vscode.Uri.file(path.resolve(fixtures, '../outside.blood')))
+    group.tabs.push(outside)
+    select(source, group.tabs[0])
+    const departed = prepare()
+    select({ languageId: 'heme-blood', uri: outside.input.uri }, outside)
+    await departed
+    assert.deepEqual(opened, [], 'an editor outside the folder cannot inherit pending work')
+
+    select(source, group.tabs[0])
+    const pending = prepare()
+    select(peer, group.tabs[1])
+    const requests = Object.values(middleware).map(provide =>
+      provide(peer, { isCancellationRequested: false }, () => opened.slice()))
+    assert.equal(requests.length, 4)
+    const cancelled = middleware.provideDefinition(peer, cancel.token, () => assert.fail('sent a cancelled request'))
+    cancel.cancel()
+    await pending
+    for (const observed of await Promise.all(requests)) {
+      assert.deepEqual(observed, [target.input.uri.fsPath], 'same-project requests must wait for the pending tab')
+    }
+    assert.equal(await cancelled, undefined)
+    select(source, group.tabs[0])
+    await prepare()
+    assert.equal(opened.length, 1, 'the shared tab is loaded only once')
+  } finally {
+    for (const item of subscriptions) item.dispose()
+  }
+}
+
 async function testLaunch(extension, entry) {
   const source = path.join(fixtures, 'order.blood')
   const target = path.join(fixtures, 'receipt.blood')
@@ -236,7 +308,10 @@ async function testLaunch(extension, entry) {
   const receipt = vscode.workspace.textDocuments.find(doc => doc.fileName === target)
   assert.ok(receipt)
   assert.equal(receipt.getText(jump[0].targetSelectionRange || jump[0].range), 'subtotal')
-  if (entry === 'launch') assert.deepEqual(tabs().sort(), [source, target].sort())
+  if (entry === 'launch') {
+    assert.deepEqual(tabs().sort(), [source, target].sort())
+    await testPendingTab(extension, order, receipt)
+  }
 }
 
 async function testProjects(extension) {
