@@ -111,6 +111,18 @@ priv fn bind_locals(text: str, mut tokens: [Token], items: [Item]) -> Vec<Local>
         let piece = spelling(text, token)
         if i > 0 && part(text, tokens, i - 1) == "." { continue }
         match piece {
+            "@" => attribute_path(text, mut tokens, i),
+            "pub" if i + 2 < end && tokens[i + 1].word && part(text, tokens, i + 2) == ":" =>
+                tokens[i].role = .Ignored,
+            "is" if pattern_test(text, tokens, i, end) => {
+                tokens[i].role = .Ignored
+                let last = pattern_end(text, tokens, i + 1, end, true)
+                bind_pattern(text, mut tokens, mut locals, i + 1, last, Scope { start: 0, end, kind: .Pattern }, 0)
+            },
+            "try" | "fail" if token.depth > 0 && prefix_operator(text, tokens, i, end) =>
+                tokens[i].role = .Ignored,
+            "provide" if i + 1 < end && part(text, tokens, i + 1) == "{" && tokens[i + 1].mate > 0 &&
+                part(text, tokens, tokens[i + 1].mate + 1) == "{" => tokens[i].role = .Ignored,
             "fn" if token.depth == 1 && i + 1 < end && tokens[i + 1].word => {
                 // Member functions have no Outline entry. Reuse the same
                 // signature and block boundaries to isolate their parameters.
@@ -121,7 +133,11 @@ priv fn bind_locals(text: str, mut tokens: [Token], items: [Item]) -> Vec<Local>
             },
             "let" | "for" => statement_binding(text, mut tokens, mut locals, i, end),
             "loop" => loop_state(text, mut tokens, mut locals, i, end),
-            "match" | "catch" => match_bindings(text, mut tokens, mut locals, i, end),
+            "match" => match_bindings(text, mut tokens, mut locals, i, end),
+            "catch" if follows_value(text, tokens, i) && part(text, tokens, i + 1) == "{" => {
+                tokens[i].role = .Ignored
+                match_bindings(text, mut tokens, mut locals, i, end)
+            },
             "if" | "while" => condition_bindings(text, mut tokens, mut locals, i, end),
             "{" => block_bindings(text, mut tokens, mut locals, i, end),
             "|" => pipe_bindings(text, mut tokens, mut locals, i, end),

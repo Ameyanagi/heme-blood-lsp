@@ -132,16 +132,25 @@ priv fn parameters(text: str, mut tokens: [Token], mut locals: Vec<Local>, item:
             open = after_group(tokens, open)
         }
     }
-    if open >= end || part(text, tokens, open) != "(" { return }
-    let close = body_end(tokens, open, end)
-    let start = if close < end && part(text, tokens, close) == ")" { close + 1 } else { 0u64 }
-    parameter_list(text, mut tokens, mut locals, open + 1, close, Scope { start, end, kind: .Parameter })
-    if start == 0 { return }
-    for i in start..end {
-        if tokens[i].start >= item.signature_end { break }
+    let i = open
+    if open < end && part(text, tokens, open) == "(" {
+        let close = body_end(tokens, open, end)
+        let start = if close < end && part(text, tokens, close) == ")" { close + 1 } else { 0u64 }
+        parameter_list(text, mut tokens, mut locals, open + 1, close, Scope { start, end, kind: .Parameter })
+        if start == 0 { return }
+        i = start
+    } else if !(item.kind is .Layer) { return }
+    // The result and effect rows contain types. A from row names
+    // parameter values and contracts contain ordinary expressions.
+    while i < end && tokens[i].start < item.signature_end {
         let piece = spelling(text, tokens[i])
-        if piece == "requires" || piece == "ensures" || piece == "from" || piece == "needs" || piece == "fails" { break }
-        tokens[i].role = .Type
+        if piece == "requires" || piece == "ensures" { break }
+        if (piece == "from" || piece == "needs" || piece == "fails") && part(text, tokens, i + 1) == "{" &&
+            tokens[i + 1].start < item.signature_end {
+            tokens[i].role = .Ignored
+            if piece == "from" { i = after_group(tokens, i + 1); continue }
+        } else { tokens[i].role = .Type }
+        i += 1
     }
 }
 

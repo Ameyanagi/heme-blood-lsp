@@ -300,3 +300,16 @@ test "local incremental shadowing invalidates old targets and restores outer ref
     assert diagnostics(reverted)?.is_empty()
     assert local_refs(mut server, 2, 8)? == [at(0, 6), at(2, 8)]
 }
+
+test "local malformed pattern groups and missing annotations do not create definition sites" {
+    for header in ["let (price, n]", "let (price, n", "let .Some(price]", "let price:"] {
+        let source = "const price: u64 = 1\nfn f() { $header = read() }"
+        let server = with_locals(source)?
+        let col = 9 + std.text.find_sub_in(header, 0, header.len(), "price").get()?
+        let target = server.handle(query("definition", "use", 1, col))?
+        results(target)?.as_null()?
+        let completion = server.handle(completion_request(1, col + 2))?
+        results(completion)?.as_null()?
+        assert local_refs(mut server, 0, 6)? == [at(0, 6)]
+    }
+}

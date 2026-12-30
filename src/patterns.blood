@@ -54,6 +54,11 @@ priv fn bind_pattern(text: str, mut tokens: [Token], mut locals: Vec<Local>, fir
     for name in first..end {
         let piece = part(text, tokens, name)
         if piece == "|" { ambiguous = true }
+        if piece == "(" || piece == "{" {
+            let close = tokens[name].mate
+            let expected = if piece == "(" { ")" } else { "}" }
+            if close == 0 || close >= end || part(text, tokens, close) != expected { ambiguous = true }
+        }
         if !tokens[name].word || piece == "_" || piece == "true" || piece == "false" || piece == "mut" { continue }
         let next: view str = if name + 1 < end { part(text, tokens, name + 1) } else { "" }
         if next == ":" { tokens[name].role = .Ignored; continue }
@@ -66,7 +71,8 @@ priv fn bind_pattern(text: str, mut tokens: [Token], mut locals: Vec<Local>, fir
         let detail = if first + 1 == end { annotation } else { 0u64 }
         locals.push(Local { name, start: scope.start, end: scope.end, kind: scope.kind, annotation: detail })
     }
-    // Multiple alternatives may declare one name at several sites.
+    // Damaged groups have no reliable scope. Multiple alternatives may
+    // declare one name at several sites.
     if ambiguous {
         for j in first_slot..locals.len() { locals[j].ambiguous = true }
     }
@@ -100,8 +106,10 @@ priv fn statement_binding(text: str, mut tokens: [Token], mut locals: Vec<Local>
     let last = pattern_end(text, tokens, first, end, false)
     let op = last
     let annotation = 0u64
+    let missing_type = false
     if op < end && part(text, tokens, op) == ":" {
         op = type_end(text, mut tokens, op + 1, end)
+        missing_type = op == last + 1
         annotation = tokens[op - 1].end
     }
     let scope = Scope { start: 0, end, kind: .Let }
@@ -117,14 +125,12 @@ priv fn statement_binding(text: str, mut tokens: [Token], mut locals: Vec<Local>
     }
     // The 0.0.26 parser rejects let mut. Suppress lookup on the binder,
     // but never invent a valid declaration for that incomplete statement.
-    if obsolete || tokens[i].depth == 0 ||
+    if obsolete || missing_type || tokens[i].depth == 0 ||
         (i > 0 && (part(text, tokens, i - 1) == "if" || part(text, tokens, i - 1) == "while")) { scope.start = 0 }
     bind_pattern(text, mut tokens, mut locals, first, last, scope, annotation)
 }
 
 priv fn match_bindings(text: str, mut tokens: [Token], mut locals: Vec<Local>, i: u64, end: u64) {
-    let catching = part(text, tokens, i) == "catch"
-    if catching && part(text, tokens, i + 1) != "{" { return }
     let .Some(open) = next_brace(text, tokens, i + 1, end) else { return }
     if tokens[open].role is .Arms { return }
     tokens[open].role = .Arms
@@ -161,7 +167,7 @@ priv fn condition_bindings(text: str, mut tokens: [Token], mut locals: Vec<Local
         if piece == "{" { stop = body_end(tokens, at, end); break }
         if arrow(text, tokens, at, end, "=") || piece == ";" || piece == "let" { break }
         if piece == "|" && part(text, tokens, at + 1) == "|" { disjunction = true }
-        if piece == "is" && at > i + 1 && part(text, tokens, at - 1) != "." && at + 1 < end {
+        if piece == "is" && pattern_test(text, tokens, at, end) {
             let first = at + 1
             let last = pattern_end(text, tokens, first, end, true)
             if last <= first { break }

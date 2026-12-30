@@ -133,6 +133,10 @@ incorrect results.
 Generic parameters on top-level functions, methods, structs, enums and
 traits hide matching bare names within that declaration. An explicit
 namespace path still finds the top-level declaration.
+Private companion methods, constants, layers and bundles are visible
+only in their declaring file. Qualified attributes and contextual words
+such as `in` in a loop or `is` in a pattern test are excluded from value
+references. The same words can still be used as ordinary names.
 
 Each document has its own table of local bindings. It covers function
 and layer parameters, ordinary `let` statements, tuples, record patterns,
@@ -162,8 +166,10 @@ simple named type annotations, and checks up to 64 tokens in the header
 and preceding context. Complicated signatures or ambiguous control flow
 can be missed.
 
-This is a lexical approximation. Passing a function as a value may
-produce no result. The server doesn't infer receivers for
+The server also recognizes simple function values such as `.Some(hover)`
+and `let callback = hover` inside indexed function bodies. This is a
+lexical approximation. More complex expressions can be missed. The
+server doesn't infer receivers for
 `some_variable.f()`, navigate to generic parameters,
 expand macros, or distinguish two packages using the same namespace.
 Shadowing can cause incorrect matches. Multiple visible
@@ -189,6 +195,10 @@ blood bench --frozen --samples=5 --warmup-ms=20 --min-ms=50
 scripts/package.sh
 scripts/test-vscode.sh
 ```
+
+The native benchmarks time in-process requests after opening a document.
+They alternate an edit and its undo in a chain of 128, 2,048 or 8,192
+same-name bindings, and measure F12 on the final use in the largest case.
 
 The Linux integration test needs `timeout` and either an X display
 or `xvfb-run`. Set `VSCODE_BIN` to the Electron executable or its `bin/code`

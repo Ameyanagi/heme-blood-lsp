@@ -1,0 +1,70 @@
+namespace bloodls
+
+// Attributes can be qualified and their arguments contain ordinary
+// references. Mark just the name so completion also ignores @pkg.<cursor>.
+priv fn attribute_path(text: str, mut tokens: [Token], at: u64) {
+    let i = at + 1
+    while i < tokens.len() && tokens[i].word {
+        tokens[i].role = .Ignored
+        if part(text, tokens, i + 1) != "." { break }
+        i += 2
+    }
+}
+
+priv fn follows_value(text: str, tokens: [Token], i: u64) -> bool {
+    if i == 0 { return false }
+    let prev = tokens[i - 1]
+    if line_break(text, prev.end, tokens[i].start) { return false }
+    let before = spelling(text, prev)
+    match before {
+        "if" | "while" | "for" | "match" | "let" | "return" | "break" | "const" | "fn" |
+        "requires" | "ensures" | "assert" | "mut" | "move" | "in" => false,
+        ")" | "]" | "}" | "?" => true,
+        _ => prev.word || std.text.is_ascii_digit(before.byte(0)) || before.starts_with("\"") || before.starts_with("'"),
+    }
+}
+
+priv fn pattern_test(text: str, tokens: [Token], i: u64, end: u64) -> bool {
+    if i + 1 >= end || !follows_value(text, tokens, i) { return false }
+    let next = part(text, tokens, i + 1)
+    tokens[i + 1].word || next == "." || next == "(" || next == "-" ||
+        std.text.is_ascii_digit(next.byte(0)) || next.starts_with("\"") || next.starts_with("'")
+}
+
+// try and fail introduce an operand on the same line. A touching dot
+// reads a member of a value instead, as in try.method().
+priv fn prefix_operator(text: str, tokens: [Token], i: u64, end: u64) -> bool {
+    if i + 1 >= end || line_break(text, tokens[i].end, tokens[i + 1].start) { return false }
+    let next = part(text, tokens, i + 1)
+    match next {
+        "is" | "else" | "requires" | "ensures" => false,
+        "{" | "(" | "[" => true,
+        "." => tokens[i].end != tokens[i + 1].start,
+        _ => tokens[i + 1].word || std.text.is_ascii_digit(next.byte(0)) ||
+            next.starts_with("\"") || next.starts_with("'"),
+    }
+}
+
+// Functions are first-class values. Recognize explicit argument, binding
+// and return positions inside executable bodies while avoiding type tuples
+// and pattern heads.
+priv fn function_value(text: str, index: Index, word: u64) -> bool {
+    let token = index.tokens[word]
+    if !(token.role is .Ordinary) { return false }
+    let .Some(item) = enclosing_item(index, token.start) else { return false }
+    if !(item.kind is .Function | .Method | .Layer | .Constant) || token.start <= item.signature_end { return false }
+    let tokens = index.tokens
+    let next = part(text, tokens, word + 1)
+    match next {
+        "," | ")" | "]" | "}" | ";" | "" => (),
+        "{" | "." => return false,
+        _ => if !line_break(text, token.end, tokens[word + 1].start) { return false },
+    }
+    let first = word
+    while first >= 2 && part(text, tokens, first - 1) == "." && word - first < 64 { first -= 2 }
+    if first == 0 { return false }
+    match part(text, tokens, first - 1) {
+        "(" | "[" | "," | "=" | "return" | "{" => true,
+        _ => false,
+    }
+}

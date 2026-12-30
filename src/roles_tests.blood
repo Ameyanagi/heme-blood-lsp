@@ -1,0 +1,82 @@
+namespace bloodls
+
+test "context words in annotations and control flow do not steal actual value references" {
+    let source = "namespace demo\n"
+    let words = ["in", "is", "pub", "from", "needs", "fails", "try", "catch", "fail", "provide"]
+    for word in words { source.push("pub const $word: u64 = 1\n") }
+    source.push(r#"struct Row { pub amount: u64 }
+fn work(x: Option<u64>, xs: Vec<u64>) -> u64 from {} needs { Rate } fails { Bad } {
+    for v in xs { if x is .Some(_) { use(v) } }
+    let yes = x is .None
+    provide { Rate.Fixed(1) } {
+        try { work(x, xs) } catch { _ => fail Bad {} }
+    }
+}
+fn values() {
+"#)
+    for word in words { source.push("    use($word)\n") }
+    source.push("}")
+    let server = with_locals(source)?
+    for i in 0..words.len() {
+        assert local_refs(mut server, i + 1, 10)? == [at(i + 1, 10), at(i + 20, 8)]
+    }
+}
+
+test "a bare local is may be a value after a boolean operator" {
+    let source = r#"fn f(is: bool, enabled: bool, price: u64) {
+    if enabled && is { use(price) }
+    if is { use(price) }
+    if enabled is true { use(price) }
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 0, 5)? == [at(0, 5), at(1, 18), at(2, 7)]
+    assert local_refs(mut server, 0, 30)? == [at(0, 30), at(1, 27), at(2, 16), at(3, 29)]
+}
+
+test "qualified attributes have no targets or completions and their arguments still resolve" {
+    let source = r#"namespace demo
+struct Json {}
+const N: u64 = 5
+@demo.Json(max: N)
+@demo . Json
+fn f() -> demo.Json { demo.Json {} }"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 1, 7)? == [at(1, 7), at(5, 15), at(5, 27)]
+    assert local_refs(mut server, 2, 6)? == [at(2, 6), at(3, 16)]
+    for (row, col) in [(3u64, 7u64), (4, 9)] {
+        let reply = server.handle(query("definition", "use", row, col))?
+        results(reply)?.as_null()?
+        let suggestions = server.handle(completion_request(row, col))?
+        results(suggestions)?.as_null()?
+    }
+}
+
+test "private companion constants are file local even in the same namespace" {
+    let server = with_locals("namespace demo\nfn run() -> u64 { Box.SECRET }")?
+    let _ = server.handle(opened("lib", "namespace demo\nstruct Box {}\npriv const Box.SECRET: u64 = 9\nfn read() -> u64 { Box.SECRET }"))?
+    let missing = server.handle(query("definition", "use", 1, 23))?
+    results(missing)?.as_null()?
+    let response = server.handle(completion_request(1, 23))?
+    assert results(response)?.decode<heme.CompletionList>()?.items.is_empty()
+    let refs = server.handle(query("references", "lib", 2, 16))?
+    let hits = results(refs)?.decode<Vec<heme.Location>>()?
+    assert hits.len() == 1 && hits[0].uri == "file:///lib.blood"
+}
+
+test "a function passed by name is a value except when shadowed or in a type slot" {
+    let source = r#"namespace demo
+fn hover(n: u64) -> u64 { n }
+fn use_it() {
+    let chosen = .Some(hover)
+    register(demo.hover)
+    let callback = hover
+    let hover = callback
+    register(hover)
+    let value: Option<hover> = .None
+    let data: (hover, hover) = foo()
+}
+enum Container { Example(hover) }"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 1, 3)? == [at(1, 3), at(3, 23), at(4, 18), at(5, 19)]
+    assert local_refs(mut server, 6, 8)? == [at(6, 8), at(7, 13)]
+}
