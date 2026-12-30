@@ -82,7 +82,7 @@ priv fn problem(doc: heme.Document, mut out: Vec<heme.Diagnostic>, at: u64, code
     while end < doc.text().len() && !doc.text().is_char_boundary(end) { end += 1 }
     let .Some(range) = doc.range(at, end) else { return }
     let issue = heme.Diagnostic {
-        range, message, source: .Some("heme-blood"), code: .Some(code.clone())
+        range, message, source: .Some("heme-blood"), code: .Some(.Text(code.clone()))
         severity: if code.ends_with("-limit") { .Information } else { .Error }
     }
     if opener is .Some(first) && doc.range(first, first + 1) is .Some(start) {

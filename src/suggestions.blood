@@ -13,7 +13,7 @@ priv fn kinds(kind: Kind) -> (heme.SymbolKind, heme.CompletionKind) {
     }
 }
 
-priv fn outline(mut files: Files, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
+priv fn outline(mut files: Files, ctx: heme.Context, mut _client: heme.Client) -> heme.Answer<Vec<heme.DocumentSymbol>> {
     let doc = ctx.document
     let .Some(index) = files.open.get_view(doc.uri()) else { return .Empty }
     let symbols: Vec<heme.DocumentSymbol> = []
@@ -71,7 +71,7 @@ priv fn suggestion(move name: str, prefix: str, kind: heme.CompletionKind, move 
 }
 
 priv fn complete(mut files: Files, ctx: heme.Context, pos: heme.Position,
-    _trigger: heme.CompletionTrigger) -> heme.Answer<heme.CompletionList> {
+    _trigger: heme.CompletionTrigger, mut _client: heme.Client) -> heme.Answer<heme.CompletionList> {
     let doc = ctx.document
     let .Some(index) = files.open.get_view(doc.uri()) else { return .Empty }
     let .Some(offset) = ctx.offset_at(pos) else { return .Empty }

@@ -120,7 +120,7 @@ priv fn resolve(files: Files, ctx: heme.Context, pos: heme.Position, include_end
     .Some(Resolution { range, name, origin: .Global { choices, chosen } })
 }
 
-priv fn hover(mut files: Files, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
+priv fn hover(mut files: Files, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client) -> heme.Answer<heme.Hover> {
     let .Some(hit) = resolve(files, ctx, pos, false) else { return .Empty }
     if hit.origin is .Local { id } {
         let .Some(index) = files.open.get_view(ctx.document.uri()) else { return .Empty }
@@ -135,7 +135,8 @@ priv fn hover(mut files: Files, ctx: heme.Context, pos: heme.Position) -> heme.A
     .Value(heme.Hover { text, range: .Some(hit.range) })
 }
 
-priv fn definition(mut files: Files, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
+priv fn definition(mut files: Files, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client)
+    -> heme.Answer<heme.GotoResult> {
     let .Some(hit) = resolve(files, ctx, pos, true) else { return .Empty }
     let (uri, name) = match hit.origin {
         .Local { id } => {
@@ -148,11 +149,12 @@ priv fn definition(mut files: Files, ctx: heme.Context, pos: heme.Position) -> h
     let .Some(index) = files.open.get_view(uri) else { return .Empty }
     let token = index.tokens[name]
     let .Some(range) = doc.range(token.start, token.end) else { return .Empty }
-    .Value([doc.location(range)])
+    .Value(.Locations([doc.location(range)]))
 }
 
-priv fn references(mut files: Files, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
-    let .Some(hit) = resolve(files, ctx, pos, true) else { return .Empty }
+priv fn references(mut files: Files, ctx: heme.Context, params: heme.ReferenceParams, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.Location>> {
+    let .Some(hit) = resolve(files, ctx, params.position, true) else { return .Empty }
     let found: Vec<heme.Location> = []
     let docs = ctx.workspace.documents
     for uri in docs.uris() {
@@ -164,11 +166,11 @@ priv fn references(mut files: Files, ctx: heme.Context, pos: heme.Position, incl
             let token = index.tokens[i]
             match hit.origin {
                 .Local { id } => {
-                    if token.local != id || (!include && token.role is .Binder) { continue }
+                    if token.local != id || (!params.include_declaration && token.role is .Binder) { continue }
                 },
                 .Global { choices, chosen } => {
                     if !token.word || token.local != 0 || identifier(spelling(doc.text(), token)) != hit.name { continue }
-                    if !include && uri == choices[chosen].uri && i == choices[chosen].item.name { continue }
+                    if !params.include_declaration && uri == choices[chosen].uri && i == choices[chosen].item.name { continue }
                     if unique(choices, doc, index, i, .Some(chosen)).is_none() { continue }
                 },
             }

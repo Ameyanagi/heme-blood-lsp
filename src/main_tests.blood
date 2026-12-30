@@ -47,7 +47,7 @@ test "untitled documents share namespace bindings and remove them on close" {
         .replace("file:///order.blood", "untitled:Untitled-2").replace("\"blood\"", "\"heme-blood\"")
     let _ = server.handle(decl)?
     let report = server.handle(caller)?
-    assert diagnostics(report)?[0].code == .Some("mismatch")
+    assert diagnostics(report)?[0].code == .Some(.Text("mismatch"))
     let lookup = query("definition", "order", 1, 22).replace("file:///order.blood", "untitled:Untitled-2")
     let answer = server.handle(lookup)?
     let matches = results(answer)?.decode<Vec<heme.Location>>()?
@@ -77,7 +77,7 @@ test "standalone clients can use both Blood IDs without indexing unrelated buffe
         assert server.handle(close)?.is_empty()
     }
     let report = server.handle(decl.replace("\"blood\"", "\"heme-blood\""))?
-    assert diagnostics(report)?[0].code == .Some("mismatch")
+    assert diagnostics(report)?[0].code == .Some(.Text("mismatch"))
     let found = server.handle(lookup)?
     let targets = results(found)?.decode<Vec<heme.Location>>()?
     assert targets.len() == 1 && targets[0].uri == "file:///def.blood"

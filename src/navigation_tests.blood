@@ -400,7 +400,7 @@ pub const COUNT: u64 = 3
 "🍵 ${COUNT[)} $COUNT""#
     let opened_use = server.handle(opened("use", source))?
     let d = diagnostics(opened_use)?
-    assert d.len() == 1 && d[0].code == .Some("mismatch")
+    assert d.len() == 1 && d[0].code == .Some(.Text("mismatch"))
     let query_uses = query("references", "use", 1, 10)
     let before = server.handle(query_uses)?
     assert results(before)?.decode<Vec<heme.Location>>()?.len() == 2

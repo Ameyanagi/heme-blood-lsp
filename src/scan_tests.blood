@@ -39,7 +39,7 @@ test "mismatched closing token is one precise diagnostic in every encoding" {
         let d: Vec<heme.Diagnostic> = []
         let _ = scan(doc, mut d)
         assert d.len() == 1
-        assert d[0].code == .Some("mismatch")
+        assert d[0].code == .Some(.Text("mismatch"))
         let expected = encoding.units("\"🩸日\" [")
         assert d[0].range.start == heme.Position { line: 1, character: expected }
         assert d[0].range.end == heme.Position { line: 1, character: expected + 1 }
@@ -51,7 +51,7 @@ test "unterminated literals suppress cascading delimiter messages" {
         let d: Vec<heme.Diagnostic> = []
         let _ = scan(sample(text), mut d)
         assert d.len() == 1
-        assert d[0].code == .Some("literal")
+        assert d[0].code == .Some(.Text("literal"))
     }
 }
 
@@ -59,8 +59,8 @@ test "unmatched closers and missing closers have separate codes and bounded outp
     let d: Vec<heme.Diagnostic> = []
     let _ = scan(sample("}("), mut d)
     assert d.len() == 2
-    assert d[0].code == .Some("unexpected")
-    assert d[1].code == .Some("unclosed")
+    assert d[0].code == .Some(.Text("unexpected"))
+    assert d[1].code == .Some(.Text("unclosed"))
     d.clear()
     let text = ""
     for _ in 0..200 { text.push("]") }
@@ -141,7 +141,7 @@ test "unclosed character literals recover at any physical line break" {
             let diagnostics: Vec<heme.Diagnostic> = []
             let index = build_index(sample(text), mut diagnostics)
             assert diagnostics.len() == 1
-            assert diagnostics[0].code == .Some("literal")
+            assert diagnostics[0].code == .Some(.Text("literal"))
             assert diagnostics[0].range.start == heme.Position { line: 1, character: 19 }
             assert index.items.len() == 2
             assert signature(text, index.items[1]) == "fn ok() -> u8"
@@ -208,20 +208,20 @@ fn next() {}"##
     let first = index.items[0]
     assert text[first.start..first.end].ends_with("\") }")
     assert d.len() == 4
-    assert d[0].code == .Some("mismatch")
+    assert d[0].code == .Some(.Text("mismatch"))
     assert d[0].related_information.len() == 1
     let at = doc.offset_at(d[0].related_information[0].location.range.start).get()?
     assert text[at..at + 1] == "["
-    assert d[1].code == .Some("unclosed")
-    assert d[2].code == .Some("unexpected")
-    assert d[3].code == .Some("unexpected")
+    assert d[1].code == .Some(.Text("unclosed"))
+    assert d[2].code == .Some(.Text("unexpected"))
+    assert d[3].code == .Some(.Text("unexpected"))
 }
 
 test "unfinished interpolated strings discard partial words and cascading errors" {
     for text in [r##"fn f() { "$a ${bad(}"##, r##"fn f() { "${bad([) + "$a"##] {
         let d: Vec<heme.Diagnostic> = []
         let index = build_index(sample(text), mut d)
-        assert d.len() == 1 && d[0].code == .Some("literal")
+        assert d.len() == 1 && d[0].code == .Some(.Text("literal"))
         for token in index.tokens {
             if token.word { assert spelling(text, token) == "fn" || spelling(text, token) == "f" }
         }
@@ -233,7 +233,7 @@ test "closing a function recovers after unfinished calls and subscripts" {
         let source = "pub fn first() { let x = $fragment\r\n}\r\n// continue\r\npub fn second() -> u64 { 42 }"
         let d: Vec<heme.Diagnostic> = []
         let index = build_index(sample(source), mut d)
-        assert !d.is_empty() && d[0].code == .Some("mismatch")
+        assert !d.is_empty() && d[0].code == .Some(.Text("mismatch"))
         assert d[0].related_information.len() == 1
         assert d[0].range.start == heme.Position { line: 1, character: 0 }
         assert index.items.len() == 2
@@ -244,7 +244,7 @@ test "closing a function recovers after unfinished calls and subscripts" {
         let source = "fn f() { $input }\nfn next() {}"
         let d: Vec<heme.Diagnostic> = []
         let index = build_index(sample(source), mut d)
-        assert d.len() == 1 && d[0].code == .Some("mismatch")
+        assert d.len() == 1 && d[0].code == .Some(.Text("mismatch"))
         assert index.items.len() == 2
     }
 }
@@ -262,7 +262,7 @@ test "interpolation and token limits keep an informational diagnostic even after
     deeper.push(nested)
     deeper.push(r#"}""#)
     let _ = scan(sample(deeper), mut d)
-    assert d.len() == 64 && d[63].code == .Some("interpolation-limit")
+    assert d.len() == 64 && d[63].code == .Some(.Text("interpolation-limit"))
     assert d[63].severity == .Information
     d.clear()
     let crowded = "]".repeat(64)
@@ -271,7 +271,7 @@ test "interpolation and token limits keep an informational diagnostic even after
     crowded.push("\"")
     let dropped = scan(sample(crowded), mut d)
     assert dropped.is_empty()
-    assert d.len() == 64 && d[63].code == .Some("token-limit")
+    assert d.len() == 64 && d[63].code == .Some(.Text("token-limit"))
     assert d[63].severity == .Information
     for text in ["🍵", "\r\n"] {
         d.clear()
@@ -323,7 +323,7 @@ test "extra closers preserve enclosing block ranges and generic scope" {
         let text = "struct T {}\nfn wrap<T>(x: T) -> T {\n    let y = id(x)$extra\n    let z: T = y\n    fn inner() {}\n    z\n}\nfn next() {}"
         let d: Vec<heme.Diagnostic> = []
         let index = build_index(sample(text), mut d)
-        assert d.len() == 1 && d[0].code == .Some("mismatch")
+        assert d.len() == 1 && d[0].code == .Some(.Text("mismatch"))
         assert d[0].range.start.line == 2 && d[0].related_information[0].location.range.start.line == 1
         assert index.items.len() == 3
         let body = index.items[1]
@@ -338,7 +338,7 @@ test "extra closers inside interpolated blocks leave their real brace paired" {
 fn next() {}"##
     let d: Vec<heme.Diagnostic> = []
     let index = build_index(sample(source), mut d)
-    assert d.len() == 1 && d[0].code == .Some("mismatch")
+    assert d.len() == 1 && d[0].code == .Some(.Text("mismatch"))
     assert index.items.len() == 2 && signature(source, index.items[1]) == "fn next()"
     let braces = 0u64
     for token in index.tokens {
