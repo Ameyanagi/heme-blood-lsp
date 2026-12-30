@@ -47,6 +47,8 @@ priv fn binders_end(text: str, tokens: [Token], start: u64, end: u64) -> Option<
     while i < end && tokens[i].word {
         let name = spelling(text, tokens[i])
         if (name == "mut" || name == "move" || name == "view") && i + 1 < end && tokens[i + 1].word { i += 1 }
+        let parameter = spelling(text, tokens[i])
+        if parameter != "_" && !binding_word(parameter) { return .None }
         i += 1
         if i < end && spelling(text, tokens[i]) == ":" { i = annotation_end(text, tokens, i + 1, end)? }
         if i == end || spelling(text, tokens[i]) != "," { break }
@@ -99,14 +101,22 @@ priv fn pipe_bindings(text: str, mut tokens: [Token], mut locals: Vec<Local>, op
     }
     let limit = std.num.min(end, open + 65)
     let .Some(close) = binders_end(text, tokens, open + 1, limit) else { return }
-    if close <= open + 1 || close >= limit || part(text, tokens, close) != "|" { return }
+    if close <= open + 1 { return }
+    if close == end || (close + 1 == end && part(text, tokens, close) == "|") {
+        parameter_list(text, mut tokens, mut locals, open + 1, close, Scope { start: 0, end, kind: .Closure })
+        return
+    }
+    if close >= limit || part(text, tokens, close) != "|" { return }
     let start = close + 1
     if arrow(text, tokens, start, limit, "-") {
         start = annotation_end(text, tokens, start + 2, limit) ?? return
     }
     if start >= end { return }
+    let mode: Expression = if open > 0 && part(text, tokens, open - 1) == "ensures" {
+        .Contract
+    } else { .Argument }
     let stop = if part(text, tokens, start) == "{" {
         body_end(tokens, start, end)
-    } else { expression_end(text, tokens, start, end, .Argument) }
+    } else { expression_end(text, tokens, start, end, mode) }
     parameter_list(text, mut tokens, mut locals, open + 1, close, Scope { start, end: stop, kind: .Closure })
 }

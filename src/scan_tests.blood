@@ -73,13 +73,18 @@ test "malformed edits keep token, declaration and diagnostic spans in the docume
     let parts = ["fn ", "struct ", "r#fn", "a", "0", ".", " ", "//", "\r", "\n", "\r\n", "🩸", "猫",
         "}", "(", "]", "{", "[", ")", "$${", "\"", "\\", "'", "r##\"", "\"##", "$$", "$$$$",
         "type ", "layer ", "service ", "requires ", "match ", "T", ":", "<", ">", ",", "=>",
-        "let ", "if ", "is ", "while ", "for ", "in ", "mut ", "move ", "loop ", "|", "=", ".Some(", ";"]
+        "let ", "if ", "is ", "while ", "for ", "in ", "mut ", "move ", "loop ", "|", "=", ".Some(", ";",
+        "&&", "||", "ensures ", "fn f(x: T) {", "if x is .Some(y)", "let (x, y) = ", "catch {"]
     let source = "namespace demo\n"
     for _ in 0..(1 + t.pick(120)) { source.push(parts[t.pick(parts.len())]) }
     let doc = sample(source)
     let diagnostics: Vec<heme.Diagnostic> = []
     let index = build_index(doc, mut diagnostics)
     let last: u64 = 0
+    for i in 0..index.locals.len() {
+        let anchor = index.tokens[index.locals[i].name]
+        assert anchor.role is .Binder && anchor.local.to_u64() == i + 1
+    }
     for i in 0..index.tokens.len() {
         let token = index.tokens[i]
         assert token.start >= last

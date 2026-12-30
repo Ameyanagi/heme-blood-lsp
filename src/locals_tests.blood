@@ -29,6 +29,7 @@ test "local declaration completion stays quiet in incomplete bindings" {
         ("fn run() { let .Some(", "),"), ("fn run() { match x { .Some(", ") => 1 } }"),
         ("fn run() { each { ", " => 1 } }"), ("fn g(", ""),
         ("fn f(x: u64, move ", ""), ("fn run() { for (x, ", ""),
+        ("fn run() { map(|", ""), ("fn run() { map(|", "|)"),
         ("fn run() { if x is .Some(", ""), ("fn run() { loop (", ""),
     ] {
         let server = with_locals("const total: u64 = 5\n${before}to$after")?
@@ -312,4 +313,95 @@ test "local malformed pattern groups and missing annotations do not create defin
         results(completion)?.as_null()?
         assert local_refs(mut server, 0, 6)? == [at(0, 6)]
     }
+}
+
+test "local pipe contracts end before their function body" {
+    let source = r#"const price: u64 = 1
+fn f(input: u64) -> u64
+ensures |price| price >= input { input + price }
+fn g() -> u64 { price }"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 2, 9)? == [at(2, 9), at(2, 16)]
+    assert local_refs(mut server, 0, 6)? == [at(0, 6), at(2, 41), at(3, 16)]
+}
+
+test "local grouped pattern tests bind in the true branch but never through function arguments" {
+    let source = r#"fn f(x: Option<u64>, n: u64) {
+    if (x is .Some(n)) { use(n) }
+    if ((x is .Some(n))) && n > 0 { use(n) }
+    if check(x is .Some(n)) { use(n) }
+    use(n)
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 1, 19)? == [at(1, 19), at(1, 29)]
+    assert local_refs(mut server, 2, 20)? == [at(2, 20), at(2, 28), at(2, 40)]
+    assert local_refs(mut server, 0, 21)? == [at(0, 21), at(3, 34), at(4, 8)]
+}
+
+test "local grouped disjunctions expire only the bindings introduced by their alternatives" {
+    let source = r#"fn f(x: Option<u64>, n: u64) {
+    if x is .Some(n) && (n == 2 || n == 3) { use(n) }
+    if (x is .None || false) && x is .Some(n) { use(n) }
+    if (x is .Some(n) && n > 2) || x is .None { use(n) }
+    if x is .None || x is .Some(n) && n > 2 { use(n) }
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 1, 18)? == [at(1, 18), at(1, 25), at(1, 35), at(1, 49)]
+    assert local_refs(mut server, 2, 43)? == [at(2, 43), at(2, 52)]
+    assert local_refs(mut server, 3, 19)? == [at(3, 19), at(3, 25)]
+    assert local_refs(mut server, 4, 32)? == [at(4, 32), at(4, 38)]
+    assert local_refs(mut server, 0, 21)? == [at(0, 21), at(3, 52), at(4, 50)]
+}
+
+test "local unfinished annotations leave parameters in a following declaration intact" {
+    for fragment in ["let bad:", "let bad: Foo", "fn fn let fn:"] {
+        let server = with_locals("$fragment\nfn next(price: u64) -> u64 { price }")?
+        assert local_refs(mut server, 1, 9)? == [at(1, 8), at(1, 29)]
+        let target = server.handle(query("definition", "use", 1, 30))?
+        assert results(target)?.decode<Vec<heme.Location>>()?[0].range.start == at(1, 8)
+    }
+}
+
+test "local function pointer annotations preserve the declaration and following parameters" {
+    let source = r#"fn identity(x: u64) -> u64 { x }
+fn use_it(make: fn() -> u64, n: u64) -> u64 {
+    let f: fn(u64) -> u64 = identity
+    f(n + make())
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 1, 10)? == [at(1, 10), at(3, 10)]
+    assert local_refs(mut server, 1, 29)? == [at(1, 29), at(3, 6)]
+    assert local_refs(mut server, 2, 8)? == [at(2, 8), at(3, 4)]
+    assert local_refs(mut server, 0, 4)? == [at(0, 3), at(2, 28)]
+}
+
+test "local recovery never treats control keywords as binders or claims an anchor twice" {
+    for name in ["if", "fn", "while", "match", "value"] {
+        let source = "fn f() { work() catch { > { $name =>"
+        let d: Vec<heme.Diagnostic> = []
+        let index = build_index(sample(source), mut d)
+        if name != "value" { assert index.locals.is_empty() }
+        for i in 0..index.locals.len() {
+            let token = index.tokens[index.locals[i].name]
+            assert token.role is .Binder && token.local.to_u64() == i + 1
+        }
+    }
+}
+
+test "local standalone blocks after pattern tests do not turn branch statements into fields" {
+    let source = r#"fn run(x: Option<u64>, price: u64) {
+    if x is .None {
+        let price = price + 1
+        use(price)
+    }
+    { use(price) }
+    if x is .None { return price }
+    { use(price) }
+    if row is Row { price, .. }
+    { use(price) }
+}"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 0, 23)? == [at(0, 23), at(2, 20), at(5, 10), at(6, 27), at(7, 10)]
+    assert local_refs(mut server, 2, 12)? == [at(2, 12), at(3, 12)]
+    assert local_refs(mut server, 8, 20)? == [at(8, 20), at(9, 10)]
 }

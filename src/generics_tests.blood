@@ -28,3 +28,22 @@ test "unfinished and non-generic headers cannot hide names in the next declarati
     assert index.items.len() == 2
     assert index.generics.is_empty()
 }
+
+test "provisional generic lists on unsupported headers do not link unrelated outer types" {
+    // Blood 0.0.26 rejects these headers. Suppress false links while
+    // editing a balanced list, only through that declaration's extent.
+    let source = r#"namespace demo
+struct T {}
+type Boxed<T> = Vec<T>
+service Store<T> { fn get() -> T }
+layer Store.Live<T>: Store { fn get() -> T { read() } }
+fn later(x: T) -> T { x }"#
+    let server = with_locals(source)?
+    assert local_refs(mut server, 1, 7)? == [at(1, 7), at(5, 12), at(5, 18)]
+    for (row, col) in [(2u64, 20u64), (3, 31), (4, 41)] {
+        let target = server.handle(query("definition", "use", row, col))?
+        results(target)?.as_null()?
+        let suggestions = server.handle(completion_request(row, col + 1))?
+        assert results(suggestions)?.decode<heme.CompletionList>()?.items.is_empty()
+    }
+}

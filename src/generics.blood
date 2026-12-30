@@ -17,8 +17,10 @@ priv fn shadowed(index: Index, offset: u64, name: str) -> bool {
 
 // A generic list immediately follows the declared name. Names inside
 // nested angle brackets are arguments to a bound or a default type.
+// A balanced list on an alias, service or layer is invalid in 0.0.26.
+// Use it only for the same conservative suppression during editing.
 priv fn generic_scope(text: str, tokens: [Token], item: Item) -> Option<GenericScope> {
-    if !(item.kind is .Function | .Method | .Struct | .Enum | .Trait) { return .None }
+    if item.kind is .Constant | .Bundle { return .None }
     let open = item.name + 1
     if open == tokens.len() || spelling(text, tokens[open]) != "<" { return .None }
     let scope = GenericScope { start: tokens[open].start, end: item.end }

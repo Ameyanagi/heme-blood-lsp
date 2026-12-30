@@ -56,19 +56,27 @@ priv fn path_leaf(text: str, tokens: [Token], first: u64) -> u64 {
     i
 }
 
+priv fn reserved(name: str) -> bool {
+    match name {
+        "_" | "namespace" | "priv" | "fn" | "struct" | "enum" | "const" | "test" |
+        "requires" | "ensures" | "view" | "mut" | "move" | "let" | "if" | "else" |
+        "match" | "loop" | "for" | "recur" | "continue" | "while" | "return" |
+        "break" | "region" | "self" | "Self" | "true" | "false" => true,
+        _ => false,
+    }
+}
+
 // An unnecessary r# escape does not change a name. Keep escaped reserved
 // words distinct so e.g. r#if does not turn every conditional into a call.
 priv fn identifier(name: str) -> view str from { name } {
     if !name.starts_with("r#") { return name }
     let bare: view str = name[2..]
-    match bare {
-        "_" | "namespace" | "priv" | "fn" | "struct" | "enum" | "const" | "test" |
-        "requires" | "ensures" | "view" | "mut" | "move" | "let" | "if" | "else" |
-        "match" | "loop" | "for" | "recur" | "continue" | "while" | "return" |
-        "break" | "region" | "self" | "Self" | "true" | "false" => name,
-        _ => bare,
-    }
+    if reserved(bare) { name } else { bare }
 }
+
+// Blood accepts view as a name in binding position. The wildcard is
+// valid syntax but introduces no name.
+priv fn binding_word(name: str) -> bool { name == "view" || !reserved(name) }
 
 // Assemble a path from identifier tokens. Spaces and comments around a
 // dot are trivia. Only Outline needs the spelling of each original token.

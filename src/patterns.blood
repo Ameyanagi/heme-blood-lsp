@@ -5,10 +5,26 @@ namespace bloodls
 priv fn fields_follow(text: str, tokens: [Token], open: u64, end: u64) -> bool {
     let close = tokens[open].mate
     if close == 0 || close + 1 >= end { return false }
-    match part(text, tokens, close + 1) {
-        "{" | "&" | "|" => true,
-        _ => false,
+    let after = part(text, tokens, close + 1)
+    if after != "{" && after != "&" && after != "|" { return false }
+    // A branch can be followed by a standalone block on the next line.
+    // Look for field punctuation or a list of shorthand names. Calls,
+    // statements and bare control words already identify a branch.
+    let same_line = !line_break(text, tokens[close].end, tokens[close + 1].start)
+    if open + 1 == close { return same_line }
+    let limit = std.num.min(close, open + HEADER_LIMIT)
+    for i in (open + 1)..limit {
+        let name = part(text, tokens, i)
+        let next = part(text, tokens, i + 1)
+        if name == ".." { return next != "=" }
+        if !tokens[i].word || !binding_word(name) { return false }
+        if next == ":" || next == "," { return true }
+        if i + 1 == close {
+            return same_line || (open > 0 && !line_break(text, tokens[open - 1].end, tokens[open].start))
+        }
+        if !line_break(text, tokens[i].end, tokens[i + 1].start) { return false }
     }
+    false
 }
 
 priv fn pattern_end(text: str, tokens: [Token], start: u64, end: u64, condition: bool) -> u64 {
@@ -59,7 +75,7 @@ priv fn bind_pattern(text: str, mut tokens: [Token], mut locals: Vec<Local>, fir
             let expected = if piece == "(" { ")" } else { "}" }
             if close == 0 || close >= end || part(text, tokens, close) != expected { ambiguous = true }
         }
-        if !tokens[name].word || piece == "_" || piece == "true" || piece == "false" || piece == "mut" { continue }
+        if !tokens[name].word || !(tokens[name].role is .Ordinary) || !binding_word(piece) { continue }
         let next: view str = if name + 1 < end { part(text, tokens, name + 1) } else { "" }
         if next == ":" { tokens[name].role = .Ignored; continue }
         if next == "." || next == "{" || next == "(" || (name > first && part(text, tokens, name - 1) == ".") {
@@ -156,28 +172,76 @@ priv fn match_bindings(text: str, mut tokens: [Token], mut locals: Vec<Local>, i
     }
 }
 
+// The left side of && can introduce names visible to its right and in
+// the true branch. Each || cuts off only the bindings introduced in
+// its own group, including the final alternative before the group ends.
+@derive(Copy)
+priv struct ConditionGroup { close: u64, first: u64, alternatives: bool = false }
+
+priv fn finish_tests(text: str, mut tokens: [Token], mut locals: Vec<Local>,
+    mut pending: Vec<(u64, u64)>, first: u64, stop: u64) {
+    for (start, last) in pending[first..] {
+        let scope = Scope { start: if stop >= last { last } else { 0 }, end: stop, kind: .Pattern }
+        bind_pattern(text, mut tokens, mut locals, start, last, scope, 0)
+    }
+    pending.truncate(first)
+}
+
+priv fn boolean_op(text: str, tokens: [Token], i: u64) -> bool {
+    if i + 1 >= tokens.len() || tokens[i].end != tokens[i + 1].start { return false }
+    let op = spelling(text, tokens[i])
+    (op == "&" || op == "|") && op == spelling(text, tokens[i + 1])
+}
+
 priv fn condition_bindings(text: str, mut tokens: [Token], mut locals: Vec<Local>, i: u64, end: u64) {
-    let patterns: Vec<(u64, u64)> = []
+    let pending: Vec<(u64, u64)> = []
+    let parents: Vec<ConditionGroup> = []
+    let group = ConditionGroup { close: end, first: 0 }
     let at = i + 1
     let stop = 0u64
-    let disjunction = false
     for _ in 0..HEADER_LIMIT {
         if at >= end { break }
         let piece = part(text, tokens, at)
-        if piece == "{" { stop = body_end(tokens, at, end); break }
-        if arrow(text, tokens, at, end, "=") || piece == ";" || piece == "let" { break }
-        if piece == "|" && part(text, tokens, at + 1) == "|" { disjunction = true }
-        if piece == "is" && pattern_test(text, tokens, at, end) {
+        if piece == "{" {
+            stop = if group.alternatives { at } else { body_end(tokens, at, end) }
+            break
+        }
+        if arrow(text, tokens, at, end, "=") { stop = at; break }
+        if piece == ";" || piece == "let" { break }
+        if at == group.close {
+            if group.alternatives { finish_tests(text, mut tokens, mut locals, mut pending, group.first, at) }
+            group = parents.pop() ?? break
+            at += 1
+            continue
+        }
+        if piece == "|" && boolean_op(text, tokens, at) {
+            finish_tests(text, mut tokens, mut locals, mut pending, group.first, at)
+            group.alternatives = true
+            at += 2
+            continue
+        }
+        // Parentheses grouping the condition preserve the binding.
+        // Never descend into a call argument or a negated expression.
+        if piece == "(" && tokens[at].mate > 0 {
+            let close = tokens[at].mate
+            let before = part(text, tokens, at - 1)
+            let after = part(text, tokens, close + 1)
+            if (at == i + 1 || before == "(" || (at >= 2 && boolean_op(text, tokens, at - 2))) &&
+                (after == "{" || after == ")" || boolean_op(text, tokens, close + 1)) {
+                parents.push(group)
+                group = ConditionGroup { close, first: pending.len() }
+                at += 1
+                continue
+            }
+        }
+        if piece == "is" && tokens[at].role is .Ordinary && pattern_test(text, tokens, at, end) {
             let first = at + 1
             let last = pattern_end(text, tokens, first, end, true)
             if last <= first { break }
             tokens[at].role = .Ignored
-            patterns.push((first, last))
+            pending.push((first, last))
             at = last
         } else { at = after_group(tokens, at) }
     }
-    for (first, last) in patterns {
-        let start = if stop > 0 && !disjunction { last } else { 0u64 }
-        bind_pattern(text, mut tokens, mut locals, first, last, Scope { start, end: stop, kind: .Pattern }, 0)
-    }
+    finish_tests(text, mut tokens, mut locals, mut pending, 0, stop)
 }

@@ -24,7 +24,7 @@ priv fn continues_line(text: str, tokens: [Token], i: u64) -> bool {
 }
 
 @derive(Copy)
-priv enum Expression { Statement, Argument, Arm }
+priv enum Expression { Statement, Argument, Arm, Contract }
 
 priv fn expression_end(text: str, tokens: [Token], start: u64, end: u64, mode: Expression) -> u64 {
     let i = start
@@ -33,6 +33,8 @@ priv fn expression_end(text: str, tokens: [Token], start: u64, end: u64, mode: E
     while i < end {
         let piece = spelling(text, tokens[i])
         if piece == ";" || (piece == "," && !(mode is .Statement)) { return i }
+        if mode is .Contract && !pending_body &&
+            (piece == "{" || piece == "ensures" || piece == "requires") { return i }
         if i > start && line_break(text, tokens[i - 1].end, tokens[i].start) {
             if mode is .Arm && piece == "." {
                 let tail = pattern_end(text, tokens, i, end, false)
@@ -62,6 +64,13 @@ priv fn type_end(text: str, mut tokens: [Token], start: u64, end: u64) -> u64 {
     let bound = std.num.min(end, start + HEADER_LIMIT)
     while i < bound {
         let piece = spelling(text, tokens[i])
+        // Recovery after a missing type must not retag the next statement
+        // or the parameters of a following declaration.
+        match piece {
+            "fn" if part(text, tokens, i + 1) != "(" => break,
+            "struct" | "enum" | "const" | "namespace" | "let" | "if" | "for" | "match" => break,
+            _ => (),
+        }
         if angle == 0 && !pipe {
             if piece == "," || piece == "=" || piece == "in" || piece == ";" { break }
             if i > start && tokens[i].word && line_break(text, tokens[i - 1].end, tokens[i].start) &&
@@ -71,7 +80,10 @@ priv fn type_end(text: str, mut tokens: [Token], start: u64, end: u64) -> u64 {
         if piece == ">" && angle > 0 && part(text, tokens, i - 1) != "-" { angle -= 1 }
         if piece == "|" && angle == 0 { pipe = !pipe }
         let next = std.num.min(bound, after_group(tokens, i))
-        for j in i..next { tokens[j].role = .Type }
+        for j in i..next {
+            if !(tokens[j].role is .Ordinary) { return i }
+            tokens[j].role = .Type
+        }
         i = next
     }
     i
@@ -93,7 +105,11 @@ priv fn parameter_list(text: str, mut tokens: [Token], mut locals: Vec<Local>,
         }
         let marker = spelling(text, tokens[i])
         if (marker == "mut" || marker == "move" || marker == "view") && i + 1 < end && tokens[i + 1].word { i += 1 }
-        if !tokens[i].word { break }
+        // During recovery two partial headers can overlap. Never claim
+        // a word that already belongs to another declaration.
+        if !tokens[i].word || !(tokens[i].role is .Ordinary) { break }
+        let word = spelling(text, tokens[i])
+        if word != "_" && !binding_word(word) { break }
         let name = i
         tokens[name].role = .Binder
         i += 1

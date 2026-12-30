@@ -136,6 +136,10 @@ incorrect results.
 Generic parameters on top-level functions, methods, structs, enums and
 traits hide matching bare names within that declaration. An explicit
 namespace path still finds the top-level declaration.
+Blood 0.0.26 rejects generic type aliases, services and layers. While
+editing those headers, a balanced `<T>` also suppresses accidental links
+to an outer `T` until the declaration ends.
+
 Private companion methods, constants, layers and bundles are visible
 only in their declaring file. Qualified attributes and contextual words
 such as `in` in a loop or `is` in a pattern test are excluded from value
@@ -144,10 +148,13 @@ references. The same words can still be used as ordinary names.
 Each document has its own table of local bindings. It covers function
 and layer parameters, ordinary `let` statements, tuples, record patterns,
 variant payloads, simple closures, `for` and `loop` variables, match arms
-and guards, and direct `if` or `while` tests using `is`. For example, the
+and guards, and `if` or `while` tests using `is`. For example, the
 right-hand `price` in `let price = price + 1` refers to the outer binding.
 The new binding applies after the initializer and any `else` block. An
 inner declaration hides a matching outer name until its scope ends.
+In `if x is .Some(n) && (n == 2 || n == 3)`, both comparisons and the
+true branch use the same `n`. A name introduced inside one alternative
+of `||` stays within that alternative.
 Suggestions stay quiet at recognized binding sites, including partially
 typed patterns and the [retired `let mut` syntax](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/syntax/parse/control.blood).
 
