@@ -47,10 +47,10 @@ also works after starting with an unsaved draft. Focus and language modes
 stay unchanged. The extension never searches the folder.
 
 Automatic loading considers up to eight tabs per editor group and workspace
-folder, with a 300 ms wait per batch. It skips paths with a dot-prefixed
-component below the workspace root, files over 1 MiB and symbolic links,
-including links in the directory path from the root. Select a skipped tab
-yourself to include it.
+folder, with up to a 2 s wait per batch when a request arrives. It skips paths
+with a dot-prefixed component below the workspace root, files over 1 MiB and
+symbolic links, including links in the directory path from the root. Select a
+skipped tab yourself to include it.
 
 If [Blood's syntax extension](https://github.com/anomalyco/blood/blob/v0.0.26/editors/textmate/package.json)
 is installed, either mode may own the `.blood` association. Heme uses its

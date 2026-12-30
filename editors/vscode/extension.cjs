@@ -61,7 +61,7 @@ exports.activate = async function (context) {
     },
     {
       documentSelector,
-      middleware: tabs.middleware,
+      middleware: { ...tabs.middleware, didOpen: tabs.didOpen },
       revealOutputChannelOn: RevealOutputChannelOn.Never,
       initializationFailedHandler: () => false
     }

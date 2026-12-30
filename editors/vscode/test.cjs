@@ -263,6 +263,161 @@ async function testPendingTab(extension, source, peer) {
   } finally {
     for (const item of subscriptions) item.dispose()
   }
+
+  // Regression tests for focus-to-request handshake, didOpen sync,
+  // bounded waits, cancellation, and deferred activeTab updates.
+  const harness = (openTextDocument, waitMs) => {
+    const focus = new vscode.EventEmitter()
+    const changes = new vscode.EventEmitter()
+    const group = {}
+    const tab = uri => ({ group, input: new vscode.TabInputText(uri) })
+    const target = tab(vscode.Uri.file(path.join(fixtures, 'project/receipt.blood')))
+    group.tabs = [tab(source.uri), tab(peer.uri), target]
+    group.activeTab = group.tabs[1]
+    const window = {
+      activeTextEditor: { document: peer },
+      tabGroups: { activeTabGroup: group, onDidChangeTabs: changes.event },
+      onDidChangeActiveTextEditor: focus.event
+    }
+    const workspace = {
+      textDocuments: [source, peer],
+      getWorkspaceFolder: uri => vscode.workspace.getWorkspaceFolder(uri),
+      openTextDocument
+    }
+    const subs = [focus, changes]
+    const api = restoreTabs({ subscriptions: subs }, 'heme-blood', { window, workspace, waitMs })
+    return {
+      ...api,
+      group,
+      target,
+      window,
+      focus,
+      changes,
+      dispose() { for (const item of subs) item.dispose() }
+    }
+  }
+
+  // 1. Focus starts a slow background load (> waitMs before any request)
+  // and openTextDocument finishes before didOpen finishes sending.
+  {
+    let openStarted
+    const onOpenStarted = new Promise(resolve => { openStarted = resolve })
+    let resolveOpen
+    let syncStarted
+    const onSyncStarted = new Promise(resolve => { syncStarted = resolve })
+    let resolveSync
+    let synced = false
+    const openedSlow = []
+    let h
+    h = harness(async uri => {
+      openStarted()
+      await new Promise(resolve => { resolveOpen = resolve })
+      openedSlow.push(uri.fsPath)
+      h.didOpen({ uri }, () => new Promise(resolve => {
+        resolveSync = () => {
+          synced = true
+          resolve()
+        }
+        syncStarted()
+      }))
+    }, 120)
+    try {
+      h.window.activeTextEditor = { document: source }
+      h.group.activeTab = h.group.tabs[0]
+      h.focus.fire(h.window.activeTextEditor)
+      await onOpenStarted
+      // Exceed waitMs while idle before the first provider request arrives.
+      await new Promise(resolve => setTimeout(resolve, 160))
+      let sent = false
+      const request = h.middleware.provideDefinition(source, { isCancellationRequested: false }, () => {
+        sent = true
+        return { opened: openedSlow.slice(), synced }
+      })
+      resolveOpen()
+      await onSyncStarted
+      await new Promise(resolve => setTimeout(resolve, 20))
+      assert.equal(sent, false, 'first request must wait until didOpen finishes sending')
+      resolveSync()
+      assert.deepEqual(await request, { opened: [h.target.input.uri.fsPath], synced: true },
+        'first request must observe both background openTextDocument and didOpen completion')
+    } finally {
+      h.dispose()
+    }
+  }
+
+  // 2. Cancellation unblocks immediately without aborting sibling requests.
+  {
+    let openStarted
+    const onOpenStarted = new Promise(resolve => { openStarted = resolve })
+    let resolveOpen
+    const openedCancel = []
+    const cancelSource = new vscode.CancellationTokenSource()
+    const h = harness(async uri => {
+      openStarted()
+      await new Promise(resolve => { resolveOpen = resolve })
+      openedCancel.push(uri.fsPath)
+    }, 500)
+    try {
+      h.window.activeTextEditor = { document: source }
+      h.group.activeTab = h.group.tabs[0]
+      h.focus.fire(h.window.activeTextEditor)
+      await onOpenStarted
+      const startedAt = Date.now()
+      const cancelled = h.middleware.provideDefinition(source, cancelSource.token, () => assert.fail('cancelled request ran'))
+      const sibling = h.middleware.provideDefinition(source, { isCancellationRequested: false }, () => openedCancel.slice())
+      cancelSource.cancel()
+      assert.equal(await cancelled, undefined)
+      assert.ok(Date.now() - startedAt < 250, 'cancelled request must not wait for batch timeout')
+      resolveOpen()
+      assert.deepEqual(await sibling, [h.target.input.uri.fsPath], 'sibling request still sees the loaded tab')
+    } finally {
+      cancelSource.dispose()
+      h.dispose()
+    }
+  }
+
+  // 3. A hung tab load is strictly bounded and does not stall later requests.
+  {
+    let openStarted
+    const onOpenStarted = new Promise(resolve => { openStarted = resolve })
+    const h = harness(() => {
+      openStarted()
+      return new Promise(() => {})
+    }, 150)
+    try {
+      h.window.activeTextEditor = { document: source }
+      h.group.activeTab = h.group.tabs[0]
+      h.focus.fire(h.window.activeTextEditor)
+      await onOpenStarted
+      const firstAt = Date.now()
+      assert.equal(await h.middleware.provideDefinition(source, { isCancellationRequested: false }, () => 'ok'), 'ok')
+      assert.ok(Date.now() - firstAt < 600, 'first request on hung load must stay bounded')
+      const secondAt = Date.now()
+      assert.equal(await h.middleware.provideDefinition(source, { isCancellationRequested: false }, () => 'ok2'), 'ok2')
+      assert.ok(Date.now() - secondAt < 75, 'settled hung batch must not stall subsequent requests')
+    } finally {
+      h.dispose()
+    }
+  }
+
+  // 4. activeTab updating after onDidChangeActiveTextEditor still triggers priming.
+  {
+    const openedLate = []
+    const h = harness(async uri => { openedLate.push(uri.fsPath) }, 200)
+    try {
+      // activeTextEditor switches to source while activeTab is still peer.
+      h.window.activeTextEditor = { document: source }
+      h.focus.fire(h.window.activeTextEditor)
+      await new Promise(resolve => setTimeout(resolve, 20))
+      assert.deepEqual(openedLate, [], 'stale activeTab must not start loading yet')
+      h.group.activeTab = h.group.tabs[0]
+      h.changes.fire({ opened: [], changed: [h.group.tabs[0]], closed: [] })
+      const observed = await h.middleware.provideDefinition(source, { isCancellationRequested: false }, () => openedLate.slice())
+      assert.deepEqual(observed, [h.target.input.uri.fsPath], 'late activeTab change must prime the tab')
+    } finally {
+      h.dispose()
+    }
+  }
 }
 
 async function testLaunch(extension, entry) {

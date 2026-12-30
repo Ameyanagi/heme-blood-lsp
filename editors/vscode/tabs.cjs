@@ -21,10 +21,23 @@ async function smallRegularFile(root, relative, current) {
 
 // Restored tabs may lack a TextDocument until focus. Each editor group has
 // a separate, finite budget per workspace folder, shared across refocuses.
-function restoreTabs(context, language, { window, workspace } = vscode) {
+function restoreTabs(context, language, { window, workspace, waitMs = 2000 } = vscode) {
   const folder = uri => workspace.getWorkspaceFolder(uri)?.uri
   const groups = new WeakMap()
+  const syncing = new Set()
+  const timers = new Set()
   let active
+
+  function schedule(fn, delay) {
+    const id = setTimeout(() => {
+      timers.delete(id)
+      fn()
+    }, delay)
+    timers.add(id)
+    return () => {
+      if (timers.delete(id)) clearTimeout(id)
+    }
+  }
 
   function sourceFor(group) {
     const source = window.activeTextEditor?.document
@@ -32,7 +45,7 @@ function restoreTabs(context, language, { window, workspace } = vscode) {
     if (window.tabGroups.activeTabGroup === group && matchesTab(group.activeTab, source.uri)) return source
   }
 
-  function prepare() {
+  function start() {
     const group = window.tabGroups.activeTabGroup
     const source = sourceFor(group)
     if (!source) return
@@ -40,11 +53,11 @@ function restoreTabs(context, language, { window, workspace } = vscode) {
     if (!root || !local(root)) return
     const key = root.toString()
     const inFolder = uri => folder(uri)?.toString() === key
-    if (active?.source === source && active.group === group && active.key === key) return active.ready
+    if (active?.source === source && active.group === group && active.key === key) return active.project.batch
 
     const projects = groups.get(group) ?? new Map()
     groups.set(group, projects)
-    const project = projects.get(key) ?? { tried: new Set(), ready: undefined }
+    const project = projects.get(key) ?? { tried: new Set(), batch: undefined }
     projects.set(key, project)
     const loaded = new Set(workspace.textDocuments.map(doc => doc.uri.toString()))
     const pending = []
@@ -80,40 +93,114 @@ function restoreTabs(context, language, { window, workspace } = vscode) {
       pending.push(load(tab, uri, relative))
     }
     if (pending.length) {
-      let timer
-      const limit = new Promise(resolve => { timer = setTimeout(resolve, 300) })
-      const finished = Promise.allSettled([...pending, project.ready])
-      project.ready = Promise.race([finished, limit]).finally(() => {
-        clearTimeout(timer)
-        priming = false
+      let prev = project.batch
+      const done = Promise.allSettled(pending)
+      let settled = false
+      let cancelTimer
+      let expire
+      const limit = new Promise(resolve => { expire = resolve })
+      const ready = Promise.race([done, limit])
+      done.finally(() => {
+        settled = true
+        cancelTimer?.()
+        expire()
       })
+      if (prev) {
+        const prior = prev
+        prior.done.finally(() => { if (prev === prior) prev = undefined })
+      }
+      project.batch = {
+        done,
+        wait() {
+          if (!settled && !cancelTimer) {
+            cancelTimer = schedule(() => {
+              priming = false
+              settled = true
+              expire()
+            }, waitMs)
+          }
+          const own = settled ? Promise.resolve() : ready
+          return prev ? Promise.allSettled([prev.wait(), own]) : own
+        }
+      }
     }
-    active = { source, group, key, ready: project.ready }
-    return project.ready
+    active = { source, group, key, project }
+    return project.batch
   }
 
+  function prepare() {
+    return start()?.wait()
+  }
+
+  function raceCancel(promise, token) {
+    if (!promise || token?.isCancellationRequested) return
+    if (typeof token?.onCancellationRequested !== 'function') return promise
+    let listener
+    return Promise.race([
+      promise,
+      new Promise(resolve => { listener = token.onCancellationRequested(resolve) })
+    ]).finally(() => { listener?.dispose() })
+  }
+
+  function waitSync(token) {
+    if (!syncing.size || token?.isCancellationRequested) return
+    let cancelTimer
+    let listener
+    const racers = [
+      Promise.allSettled([...syncing]),
+      new Promise(resolve => { cancelTimer = schedule(resolve, waitMs) })
+    ]
+    if (typeof token?.onCancellationRequested === 'function') {
+      racers.push(new Promise(resolve => { listener = token.onCancellationRequested(resolve) }))
+    }
+    return Promise.race(racers).finally(() => {
+      cancelTimer()
+      listener?.dispose()
+    })
+  }
+
+  function didOpen(doc, next) {
+    const promise = next(doc)
+    const tracked = Promise.resolve(promise)
+    syncing.add(tracked)
+    const clear = () => { syncing.delete(tracked) }
+    tracked.then(clear, clear)
+    return promise
+  }
+
+  context.subscriptions.push({
+    dispose() {
+      for (const id of timers) clearTimeout(id)
+      timers.clear()
+    }
+  })
   context.subscriptions.push(window.onDidChangeActiveTextEditor(() => {
     active = undefined
-    prepare()
+    start()
   }))
   // Tab restoration can also finish after focus settles. Invalidate only
   // this project's snapshot and defer any work to its next request.
-  context.subscriptions.push(window.tabGroups.onDidChangeTabs(({ opened }) => {
-    if (active && opened.some(tab => tab.group === active.group && tab.input instanceof vscode.TabInputText &&
+  context.subscriptions.push(window.tabGroups.onDidChangeTabs(({ opened, changed }) => {
+    if (active && opened?.some(tab => tab.group === active.group && tab.input instanceof vscode.TabInputText &&
       local(tab.input.uri) && tab.input.uri.path.endsWith('.blood') &&
       folder(tab.input.uri)?.toString() === active.key)) active = undefined
+    else if (!active && changed?.some(tab => tab === window.tabGroups.activeTabGroup?.activeTab)) start()
   }))
 
   // Focus and a provider request can arrive in the same turn. Join the
-  // current batch before sending that request through the language client.
+  // current batch and any in-flight document open before sending it.
   async function afterTabs(document, ...args) {
     const next = args.pop()
-    if (window.activeTextEditor?.document === document) await prepare()
-    if (args.at(-1).isCancellationRequested || document.isClosed) return undefined
+    const token = args.at(-1)
+    if (window.activeTextEditor?.document === document) await raceCancel(prepare(), token)
+    if (token?.isCancellationRequested || document.isClosed) return undefined
+    await waitSync(token)
+    if (token?.isCancellationRequested || document.isClosed) return undefined
     return next(document, ...args)
   }
   return {
     prepare,
+    didOpen,
     middleware: {
       provideDefinition: afterTabs,
       provideReferences: afterTabs,

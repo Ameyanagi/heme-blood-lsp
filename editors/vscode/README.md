@@ -22,7 +22,7 @@ cross-file navigation. Duplicate declarations can make a jump ambiguous.
 When you focus a local Heme Blood file, F12 can reach restored background
 tabs without switching to them first. Heme Blood considers up to eight
 already-open `.blood` text tabs per editor group and workspace folder.
-It waits up to 300 ms and skips hidden paths, symbolic links, linked
+It waits up to 2 s and skips hidden paths, symbolic links, linked
 directories and files over 1 MiB. Select a skipped tab yourself to load
 it. Heme Blood never searches the workspace for files.
 
