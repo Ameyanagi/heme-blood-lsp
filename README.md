@@ -11,7 +11,7 @@ settings cannot select the executable or its working directory.
 
 ## Try it in VS Code
 
-Use Blood 0.0.26, Clang 16 or newer, Git, Node.js 24 with npm, Bash and
+Use Blood 0.0.30, Clang 16 or newer, Git, Node.js 24 with npm, Bash and
 desktop VS Code. These commands build a VSIX for the host platform. Linux
 x86-64 is the tested target.
 
